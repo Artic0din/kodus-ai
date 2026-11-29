@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -81,6 +82,14 @@ type IntegrationOAuthState = Partial<
 @Injectable()
 export class IntegrationOAuthService {
     private readonly logger: Logger = new Logger(IntegrationOAuthService.name);
+    private readonly pendingRefreshes = new Map<
+        string,
+        Promise<RefreshResult>
+    >();
+    private readonly pendingRefusals = new Map<
+        string,
+        Promise<RejectedCredentialOutcome>
+    >();
     constructor(
         private readonly configService: ConfigService,
         @InjectRepository(MCPIntegrationOAuthEntity)
@@ -245,28 +254,85 @@ export class IntegrationOAuthService {
             return oauthState;
         }
 
+        // A reconnect can replace the input while another refresh is in
+        // progress. Only callers refreshing the same inputs share a result.
+        const refreshKey = createHash('sha256')
+            .update(
+                JSON.stringify([
+                    organizationId,
+                    integrationId,
+                    current.accessToken,
+                    current.refreshToken,
+                    current.expiresAt,
+                    clientId,
+                    oauthState.clientSecret,
+                    redirectUri,
+                    asMetadata.token_endpoint,
+                    !!force,
+                ]),
+            )
+            .digest('hex');
         try {
-            const result = await this.withRefreshLock(
-                organizationId,
-                integrationId,
-                (repository) =>
-                    this.refreshLocked(
-                        repository,
+            const { state } = await this.shareRefresh(
+                this.pendingRefreshes,
+                refreshKey,
+                () =>
+                    this.withRefreshLock(
                         organizationId,
                         integrationId,
-                        oauthState,
-                        force,
+                        (repository) =>
+                            this.refreshLocked(
+                                repository,
+                                organizationId,
+                                integrationId,
+                                oauthState,
+                                force,
+                            ),
                     ),
             );
-            return result.state;
+            return state;
         } catch (error) {
-            this.logger.error('Error checking/refreshing OAuth token:', {
-                organizationId,
-                integrationId,
-                error,
-            });
+            this.logRefreshFailure(organizationId, integrationId, error);
             return oauthState;
         }
+    }
+
+    private shareRefresh<T>(
+        pending: Map<string, Promise<T>>,
+        key: string,
+        refresh: () => Promise<T>,
+    ): Promise<T> {
+        const existing = pending.get(key);
+        if (existing) return existing;
+        const running = refresh().finally(() => pending.delete(key));
+        pending.set(key, running);
+        return running;
+    }
+
+    private logRefreshFailure(
+        organizationId: string,
+        integrationId: string,
+        error: unknown,
+    ): void {
+        // Axios retains the request body and provider errors can echo it.
+        const response =
+            error && typeof error === 'object' && 'response' in error
+                ? error.response
+                : undefined;
+        const status =
+            response && typeof response === 'object' && 'status' in response
+                ? response.status
+                : undefined;
+        this.logger.error('Error checking/refreshing OAuth token:', {
+            organizationId,
+            integrationId,
+            ...(typeof status === 'number' &&
+            Number.isInteger(status) &&
+            status >= 100 &&
+            status <= 599
+                ? { status }
+                : {}),
+        });
     }
 
     /**
@@ -341,14 +407,18 @@ export class IntegrationOAuthService {
         const row = await repository.findOne({
             where: { integrationId, organizationId },
         });
-        const storedTokens = this.decryptAndParse<IntegrationOAuthState>(
-            row?.auth,
-            {} as IntegrationOAuthState,
-        ).tokens as TokenData | undefined;
-        if (!row || !sameTokens(storedTokens, current)) {
+        if (!row?.auth) {
+            return { outcome: 'superseded', state: {} };
+        }
+        const storedAuth = row.auth;
+        const storedState = this.decryptAndParse<IntegrationOAuthState>(
+            storedAuth,
+            {},
+        );
+        if (!sameTokens(storedState.tokens, current)) {
             return {
                 outcome: 'superseded',
-                state: { ...oauthState, tokens: storedTokens },
+                state: storedState,
             };
         }
 
@@ -371,7 +441,7 @@ export class IntegrationOAuthService {
             // Only over the row read above: a reconnect saved while the token
             // endpoint answered (it does not take this lock) is kept.
             const written = await repository.update(
-                { id: row.id, auth: row.auth },
+                { id: row.id, auth: storedAuth },
                 {
                     status: MCPIntegrationOAuthStatus.ACTIVE,
                     auth: this.encryptionUtils.encrypt(JSON.stringify(next)),
@@ -385,7 +455,7 @@ export class IntegrationOAuthService {
                 );
                 return {
                     outcome: 'superseded',
-                    state: { ...oauthState, tokens: now?.tokens },
+                    state: now ?? {},
                 };
             }
             return { outcome: 'refreshed', state: next };
@@ -396,18 +466,14 @@ export class IntegrationOAuthService {
                     organizationId,
                     integrationId,
                     oauthState,
-                    error.message,
+                    'the provider rejected the refresh grant',
                 );
                 return {
                     outcome: lost.lost ? 'grant_lost' : 'superseded',
                     state: lost.state,
                 };
             }
-            this.logger.error('Error checking/refreshing OAuth token:', {
-                organizationId,
-                integrationId,
-                error,
-            });
+            this.logRefreshFailure(organizationId, integrationId, error);
             return { outcome: 'failed', state: oauthState };
         }
     }
@@ -465,24 +531,30 @@ export class IntegrationOAuthService {
             return 'stale';
         }
 
+        const refusalKey = JSON.stringify([
+            organizationId,
+            integrationId,
+            rejectedFingerprint,
+        ]);
         try {
-            return await this.withRefreshLock(
-                organizationId,
-                integrationId,
-                (repository) =>
-                    this.refreshRejectedGrant(
-                        repository,
+            return await this.shareRefresh(
+                this.pendingRefusals,
+                refusalKey,
+                () =>
+                    this.withRefreshLock(
                         organizationId,
                         integrationId,
-                        rejectedFingerprint,
+                        (repository) =>
+                            this.refreshRejectedGrant(
+                                repository,
+                                organizationId,
+                                integrationId,
+                                rejectedFingerprint,
+                            ),
                     ),
             );
         } catch (error) {
-            this.logger.error('Could not refresh a refused OAuth grant', {
-                organizationId,
-                integrationId,
-                error,
-            });
+            this.logRefreshFailure(organizationId, integrationId, error);
             return 'kept';
         }
     }
@@ -579,20 +651,14 @@ export class IntegrationOAuthService {
         const row = await repository.findOne({
             where: { integrationId, organizationId },
         });
-        const storedTokens = this.decryptAndParse<IntegrationOAuthState>(
+        const storedState = this.decryptAndParse<IntegrationOAuthState>(
             row?.auth,
-            {} as IntegrationOAuthState,
-        ).tokens as TokenData | undefined;
-        if (
-            !row ||
-            !sameTokens(
-                storedTokens,
-                oauthState.tokens as TokenData | undefined,
-            )
-        ) {
+            {},
+        );
+        if (!row || !sameTokens(storedState.tokens, oauthState.tokens)) {
             return {
                 lost: false,
-                state: { ...oauthState, tokens: storedTokens },
+                state: storedState,
             };
         }
 
@@ -614,7 +680,7 @@ export class IntegrationOAuthService {
             );
             return {
                 lost: false,
-                state: { ...oauthState, tokens: now?.tokens },
+                state: now ?? {},
             };
         }
 
@@ -681,11 +747,7 @@ export class IntegrationOAuthService {
                 oauthState: mergedState,
             });
         } catch (error) {
-            this.logger.error('Failed to refresh integration oauth', {
-                organizationId: entity.organizationId,
-                integrationId: entity.id,
-                error,
-            });
+            this.logRefreshFailure(entity.organizationId, entity.id, error);
             throw error;
         }
     }

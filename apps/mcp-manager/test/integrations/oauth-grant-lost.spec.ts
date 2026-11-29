@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { Test, TestingModule } from '@nestjs/testing';
+import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { getRepositoryToken } from '@nestjs/typeorm';
 
@@ -62,9 +63,11 @@ describe('IntegrationOAuthService — a grant that can no longer be refreshed', 
     const ORG = 'org-1';
     const INT = 'linear-default';
     let service: IntegrationOAuthService;
+    let repository: FakeRepo;
 
     beforeEach(async () => {
         (axios.post as jest.Mock).mockReset();
+        repository = new FakeRepo();
         const module: TestingModule = await Test.createTestingModule({
             providers: [
                 IntegrationOAuthService,
@@ -80,7 +83,7 @@ describe('IntegrationOAuthService — a grant that can no longer be refreshed', 
                 },
                 {
                     provide: getRepositoryToken(MCPIntegrationOAuthEntity),
-                    useValue: new FakeRepo(),
+                    useValue: repository,
                 },
             ],
         }).compile();
@@ -184,6 +187,52 @@ describe('IntegrationOAuthService — a grant that can no longer be refreshed', 
         );
     });
 
+    it.each(['before the lock', 'during the refresh'])(
+        'returns the complete winning grant when a reconnect wins %s',
+        async (timing) => {
+            await storeExpired({ refreshToken: 'fixture-refresh' });
+            const before = await service.getOAuthState(ORG, INT);
+            if (!before) throw new Error('Expected a stored grant');
+            const reconnect = () =>
+                service.saveOAuthState(
+                    ORG,
+                    INT,
+                    MCPIntegrationOAuthStatus.ACTIVE,
+                    {
+                        ...before,
+                        clientId: 'replacement-client',
+                        tokens: {
+                            accessToken: 'replacement-access',
+                            refreshToken: 'replacement-refresh',
+                        },
+                    },
+                );
+            if (timing === 'before the lock') {
+                await reconnect();
+            } else {
+                jest.mocked(axios.post).mockImplementationOnce(async () => {
+                    await reconnect();
+                    return {
+                        status: 200,
+                        data: {
+                            access_token: 'spent-access',
+                            expires_in: 3600,
+                        },
+                    };
+                });
+            }
+
+            const refreshed = await service.refreshOAuthStateIfNeeded({
+                organizationId: ORG,
+                integrationId: INT,
+                oauthState: before,
+            });
+            expect(refreshed).toEqual(await service.getOAuthState(ORG, INT));
+            expect(refreshed.clientId).toBe('replacement-client');
+            expect(refreshed.tokens?.accessToken).toBe('replacement-access');
+        },
+    );
+
     it('marks the grant inactive when an expiring token has no refresh token', async () => {
         await storeExpired({ refreshToken: undefined });
 
@@ -207,6 +256,71 @@ describe('IntegrationOAuthService — a grant that can no longer be refreshed', 
         expect(await service.getOAuthStatus(ORG, INT)).toBe(
             MCPIntegrationOAuthStatus.ACTIVE,
         );
+    });
+
+    it('logs HTTP status without exposing provider request or response data', async () => {
+        await storeExpired({ refreshToken: 'fixture-refresh' });
+        jest.mocked(axios.post).mockRejectedValue({
+            config: { data: 'synthetic request payload' },
+            response: { status: 503, data: 'synthetic response payload' },
+        });
+        const log = jest.spyOn(Logger.prototype, 'error').mockImplementation();
+        try {
+            await expect(
+                service.resolveManagedAuthHeaders(ORG, INT),
+            ).resolves.toEqual({
+                Authorization: 'Bearer expired-access',
+            });
+            expect(log.mock.calls).toEqual([
+                [
+                    'Error checking/refreshing OAuth token:',
+                    {
+                        organizationId: ORG,
+                        integrationId: INT,
+                        status: 503,
+                    },
+                ],
+            ]);
+        } finally {
+            log.mockRestore();
+        }
+    });
+
+    it('shares a failed refresh attempt and allows the next request to retry', async () => {
+        await storeExpired({ refreshToken: 'fixture-refresh' });
+        jest.mocked(axios.post).mockResolvedValue({
+            status: 503,
+            data: 'unavailable',
+        });
+        const transaction = jest.spyOn(repository.manager, 'transaction');
+        const log = jest.spyOn(Logger.prototype, 'error').mockImplementation();
+        try {
+            await expect(
+                Promise.all([
+                    service.resolveManagedAuthHeaders(ORG, INT),
+                    service.resolveManagedAuthHeaders(ORG, INT),
+                    service.resolveManagedAuthHeaders(ORG, INT),
+                ]),
+            ).resolves.toEqual(
+                Array(3).fill({ Authorization: 'Bearer expired-access' }),
+            );
+            expect(transaction).toHaveBeenCalledTimes(1);
+            expect(axios.post).toHaveBeenCalledTimes(1);
+
+            jest.mocked(axios.post).mockResolvedValue({
+                status: 200,
+                data: { access_token: 'renewed-access', expires_in: 3600 },
+            });
+            await expect(
+                service.resolveManagedAuthHeaders(ORG, INT),
+            ).resolves.toEqual({
+                Authorization: 'Bearer renewed-access',
+            });
+            expect(transaction).toHaveBeenCalledTimes(2);
+            expect(axios.post).toHaveBeenCalledTimes(2);
+        } finally {
+            log.mockRestore();
+        }
     });
 
     it('keeps a token whose provider never said when it expires', async () => {
