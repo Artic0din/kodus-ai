@@ -29,7 +29,9 @@ import {
     ISecurityScanScheduleRepository,
     SECURITY_SCAN_SCHEDULE_REPOSITORY_TOKEN,
 } from '../infrastructure/security-scan-schedule.repository';
+import type { ScanRepositoryKey } from '../infrastructure/security-scan.repository';
 import { DEEP_SCAN_NOT_ENABLED_MESSAGE, DeepScanGate } from './deep-scan.gate';
+import { matchesScanRepository } from './get-security-scans.use-case';
 import { StartSecurityScanUseCase } from './start-security-scan.use-case';
 
 const logger = createLogger('SecurityScanSchedules');
@@ -83,12 +85,16 @@ export class SecurityScanSchedulesUseCase {
     /** The organization's schedules, within the repositories the caller sees. */
     async list(
         organizationId: string,
-        visibleRepositoryIds?: string[],
+        visibleRepositories?: ScanRepositoryKey[],
     ): Promise<SecurityScanSchedule[]> {
+        if (visibleRepositories?.length === 0) return [];
         const all = await this.schedules.list(organizationId);
-        if (!visibleRepositoryIds) return all;
-        const visible = new Set(visibleRepositoryIds);
-        return all.filter((s) => visible.has(s.repository.id));
+        if (visibleRepositories === undefined) return all;
+        return all.filter(({ repository }) =>
+            visibleRepositories.some((key) =>
+                matchesScanRepository(key, repository),
+            ),
+        );
     }
 
     async save(

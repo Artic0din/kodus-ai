@@ -384,7 +384,9 @@ describe('SecurityScanSchedulesUseCase', () => {
     it('lists only the schedules of repositories the caller sees', async () => {
         const { useCase } = setup();
 
-        const got = await useCase.list('org-1', ['repo-2']);
+        const got = await useCase.list('org-1', [
+            { ...repositoryKey, id: 'repo-2' },
+        ]);
 
         expect(got.map((s) => s.repository.id)).toEqual(['repo-2']);
     });

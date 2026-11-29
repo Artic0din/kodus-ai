@@ -297,10 +297,12 @@ export class SecurityScansController {
     @UseGuards(PolicyGuard)
     @CheckPolicies(canReadScans)
     async listSchedules() {
-        return this.schedules.list(
-            await this.organizationId(),
+        const organizationId = await this.organizationId();
+        const scope = await this.getSecurityScans.repositoryScope(
+            organizationId,
             (await this.visibleRepositories()) ?? undefined,
         );
+        return this.schedules.list(organizationId, scope);
     }
 
     @Put('schedules')

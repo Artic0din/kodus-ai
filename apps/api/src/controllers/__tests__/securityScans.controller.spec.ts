@@ -4,8 +4,72 @@ import {
     Action,
     ResourceType,
 } from '@libs/identity/domain/permissions/enums/permissions.enum';
+import { GetSecurityScansUseCase } from '@libs/security-scan/application/get-security-scans.use-case';
+import { SecurityScanSchedulesUseCase } from '@libs/security-scan/application/security-scan-schedules.use-case';
 
 import { SecurityScansController } from '../securityScans.controller';
+
+describe('SecurityScansController.listSchedules', () => {
+    const granted = { id: '123', platform: 'GITLAB', host: 'gitlab.a.io' };
+    const otherHost = { ...granted, host: 'gitlab.b.io' };
+    const otherPlatform = { ...granted, platform: 'GITHUB' };
+    const rows = [granted, otherHost, otherPlatform].map((repository) => ({
+        repository,
+    }));
+
+    it.each([
+        { ids: ['123'], configured: [granted], expected: [rows[0]] },
+        { ids: ['123'], configured: [granted, otherHost], expected: [] },
+        { ids: ['123'], configured: [granted, otherPlatform], expected: [] },
+        { ids: [], configured: [granted], expected: [] },
+        { ids: null, configured: [granted, otherHost], expected: rows },
+    ])(
+        'lists schedules within the resolved permission scope (%#)',
+        async ({ ids, configured, expected }) => {
+            const configs = {
+                findByOrganizationAndConfigKey: jest.fn(async () =>
+                    configured.map(({ id, platform, host }) => ({
+                        integration: { platform },
+                        configValue: [
+                            { id, http_url: `https://${host}/org/repo` },
+                        ],
+                    })),
+                ),
+            };
+            const scans = new GetSecurityScansUseCase(
+                ...([{}, configs] as unknown as ConstructorParameters<
+                    typeof GetSecurityScansUseCase
+                >),
+            );
+            const schedules = new SecurityScanSchedulesUseCase(
+                ...([
+                    { list: jest.fn(async () => rows) },
+                    {},
+                    {},
+                ] as unknown as ConstructorParameters<
+                    typeof SecurityScanSchedulesUseCase
+                >),
+            );
+            const controller = new SecurityScansController(
+                ...([
+                    { user: { organization: { uuid: 'org-1' } } },
+                    {},
+                    scans,
+                    {},
+                    { getRepositoryScope: jest.fn(async () => ids) },
+                    { isEnabledFor: jest.fn(async () => true) },
+                    schedules,
+                ] as unknown as ConstructorParameters<
+                    typeof SecurityScansController
+                >),
+            );
+
+            await expect(controller.listSchedules()).resolves.toEqual(
+                expected,
+            );
+        },
+    );
+});
 
 describe('SecurityScansController.start', () => {
     const setup = (allowed: string[]) => {
