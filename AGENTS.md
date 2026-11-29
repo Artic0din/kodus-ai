@@ -83,3 +83,17 @@ Everything runs via Docker (`docker-compose.dev.yml`):
 
 - A PR description fits in 20 lines: what changed, why, how it was verified, with links. An issue comment fits in 25 lines. Design comments carry a Mermaid diagram when the change crosses stages or services.
 - No preamble, no restatement of the task, no closing summary. Cite `path/file.ts:line` instead of pasting code. Delete every sentence that does not change what the reader will do next.
+
+## Agent skills
+
+### Issue tracker
+
+Issues are tracked in this fork's GitHub Issues (`Artic0din/kodus-ai`) with the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
