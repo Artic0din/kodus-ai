@@ -765,7 +765,24 @@ describe('reviewSettingsService', () => {
         });
     });
 
+    it('reports an unchanged policy when a direct save is silently ignored', async () => {
+        await expect(
+            reviewSettingsService.setApprovalPolicyEnabled(
+                { repository: 'kodus-ai' },
+                'docs',
+                true,
+            ),
+        ).rejects.toThrow(/still disabled/);
+    });
+
     it('changes one named policy and sends the active config revision', async () => {
+        const after = structuredClone(FORMATTED);
+        const savedPolicies =
+            after.configValue.repositories[0].configs.approvalPolicies;
+        (savedPolicies.value as Array<{ enabled: boolean }>)[0].enabled = true;
+        configApi.getFormattedCodeReviewParameter
+            .mockResolvedValueOnce(FORMATTED as never)
+            .mockResolvedValueOnce(after as never);
         await reviewSettingsService.setApprovalPolicyEnabled(
             { repository: 'kodus-ai' },
             'docs',

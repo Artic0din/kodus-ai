@@ -564,12 +564,22 @@ class ReviewSettingsService {
             },
             { expectedConfigId: configId },
         );
-        return {
-            scope,
-            policy: next,
-            changed: true,
-            ...(isCentralizedPr(saved) && { centralized: saved }),
-        };
+        if (isCentralizedPr(saved)) {
+            return { scope, policy: next, changed: true, centralized: saved };
+        }
+        const confirmed = (
+            await this.readApprovalPolicies(ctx, target)
+        ).policies.find((entry) => entry.id === policyId);
+        if (!confirmed || confirmed.enabled !== enabled) {
+            const reason = confirmed
+                ? `is still ${confirmed.enabled ? 'enabled' : 'disabled'}`
+                : 'could not be found after saving';
+            throw new CommandError(
+                'API_REQUEST_FAILED',
+                `Approval policy '${policyId}' ${reason}. Check the plan and the active configuration.`,
+            );
+        }
+        return { scope, policy: confirmed, changed: true };
     }
 
     async previewApproval(
