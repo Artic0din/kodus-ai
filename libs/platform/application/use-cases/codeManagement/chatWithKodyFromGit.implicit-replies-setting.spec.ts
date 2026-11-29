@@ -99,7 +99,7 @@ const kodyRoot = {
 const agentReply = {
     id: 900,
     in_reply_to_id: 555,
-    body: 'Fixed in abc123.',
+    body: 'Would an index help this query?',
     user: { login: 'dev-one', type: 'User' },
     created_at: at(1),
 };
@@ -129,8 +129,8 @@ describe('ChatWithKodyFromGitUseCase — conversation.implicitReplies (#2576)', 
     });
 
     it('stays quiet without running the classifier when the repository turned it off', async () => {
-        // The case the issue is about: an agent replies "Fixed in abc123." to
-        // every finding, under the developer's own account.
+        // A non-terminal reply must reach the setting check before it can be
+        // silenced. Terminal closure notes are gated independently.
         const { useCase, codeManagementService, conversationAgentUseCase } =
             setup({ conversation: { implicitReplies: false } });
         codeManagementService.getPullRequestReviewComment.mockResolvedValue([

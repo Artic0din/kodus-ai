@@ -35,8 +35,14 @@ import '@libs/llm/providers';
 import { REGISTRY } from '@libs/llm/providers';
 import { encrypt } from '@libs/common/utils/crypto';
 import type { NormalizedModel } from '@libs/llm/byok-config';
+import { BYOKProvider } from '@libs/llm/model-providers';
+import { setChatGptPlanTokenProvider } from '@libs/llm/providers/chatgpt-plan/token-provider';
 import { KODUS_UPSTREAM_KEY_ENV } from '@libs/llm/providers/kodus';
 import PROD_SHAPES from '@libs/llm/testing/__fixtures__/byok-prod-shapes.json';
+import {
+    completedStream,
+    FakePlanServer,
+} from '@libs/llm/testing/fake-plan-server';
 import { probeSlotCall } from './probe-slot-call';
 import {
     causeChain,
@@ -170,6 +176,7 @@ describe('probe transport — which endpoints the user can set', () => {
         ]);
         expect([...FIXED].sort()).toEqual([
             'amazon_bedrock',
+            'chatgpt_plan',
             'google_vertex',
             'kodus',
         ]);
@@ -213,7 +220,7 @@ describe.each(USER_SETTABLE)(
 );
 
 /**
- * Fixed endpoints. None of these modules takes the probe's transport, by
+ * Fixed endpoints. ChatGPT plan uses the probe's transport. Other modules ignore it, by
  * design (`probe-slot-call.ts`: "fixed-endpoint ones ignore it"): the host is
  * derived by the SDK from a region or location, or pinned by Kodus, so there
  * is no user-typed host for the SSRF gate to vouch for, and a redirect is the
@@ -292,8 +299,49 @@ describe('probe transport — fixed endpoints (pinned as today)', () => {
     });
 
     it('covers every fixed id', () => {
-        const covered = new Set(fixedCases.map((c) => c.name.split(' ')[0]));
+        const covered = new Set([
+            ...fixedCases.map((c) => c.name.split(' ')[0]),
+            'chatgpt_plan',
+        ]);
         expect([...covered].sort()).toEqual([...FIXED].sort());
+    });
+
+    it('probes a ChatGPT plan using the signed-in organization and fixed endpoint', async () => {
+        const organizationId = 'probe-org';
+        const getAccessToken = jest.fn().mockResolvedValue('plan-token');
+        setChatGptPlanTokenProvider({ getAccessToken });
+        const server = new FakePlanServer().always(() => completedStream('ok'));
+        const fetchMock = jest.fn(server.fetch);
+        globalThis.fetch = fetchMock;
+
+        try {
+            await expect(
+                probeSlotCall(
+                    {
+                        provider: BYOKProvider.CHATGPT_PLAN,
+                        apiKey: '',
+                        model: 'gpt-5.4',
+                        organizationId,
+                    },
+                    { timeoutMs: PROBE_TIMEOUT_MS },
+                ),
+            ).resolves.toMatchObject({ latencyMs: expect.any(Number) });
+            expect(getAccessToken).toHaveBeenCalledWith(organizationId, {
+                forceRefresh: false,
+            });
+            expect(server.requests).toEqual([
+                expect.objectContaining({
+                    url: 'https://api.openai.com/v1/responses',
+                    authorization: 'Bearer plan-token',
+                }),
+            ]);
+            expect(fetchMock).toHaveBeenCalledWith(
+                expect.anything(),
+                expect.objectContaining({ redirect: 'error' }),
+            );
+        } finally {
+            setChatGptPlanTokenProvider(undefined);
+        }
     });
 
     describe.each(fixedCases)('$name', ({ slot, host }) => {
