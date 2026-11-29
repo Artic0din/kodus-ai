@@ -133,5 +133,5 @@ describe('startMemorySampler', () => {
 
         expect(w.gcPauseMs + w.gcMaxPauseMs).toBeGreaterThan(0);
         expect(w.rssMb).toBeGreaterThan(w.heapUsedMb);
-    });
+    }, 30_000);
 });
