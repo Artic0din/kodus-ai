@@ -217,8 +217,8 @@ describe('startStallWatchdog (real worker thread)', () => {
                 maxCapturesPerStall: 1,
                 heartbeatUrl: `http://127.0.0.1:${port}/api/v1/heartbeat/tok`,
                 pingIntervalMs: 0,
-                // Alert on the first report: these stalls are short.
-                alertMs: 1,
+                // Leave time for an immediate capture to name the location.
+                alertMs: 1_200,
                 writeFd: null,
                 identity: { role: 'test', instanceId: 'ip-test' },
                 onReport: keep(reports),
@@ -240,7 +240,7 @@ describe('startStallWatchdog (real worker thread)', () => {
         expect(hits.filter((h) => !h.path.endsWith('/fail'))).toEqual([]);
     });
 
-    it('alerts on a stall inside synchronous native code, without blaming the wrong code', async () => {
+    it('alerts on a native stall before its capture answers and reports the cause later', async () => {
         const http = await import('http');
         const { execSync } = await import('child_process');
         const hits: Array<{ path: string; body: string }> = [];
@@ -265,8 +265,8 @@ describe('startStallWatchdog (real worker thread)', () => {
                 maxCapturesPerStall: 1,
                 heartbeatUrl: `http://127.0.0.1:${port}/api/v1/heartbeat/tok`,
                 pingIntervalMs: 0,
-                // Alert on the first report: these stalls are short.
-                alertMs: 1,
+                // The inspector cannot answer before the native call returns.
+                alertMs: 750,
                 writeFd: null,
                 identity: { role: 'test' },
                 onReport: keep(reports),
@@ -315,7 +315,7 @@ describe('startStallWatchdog (real worker thread)', () => {
         expect(stall?.stalledMs).toBeGreaterThanOrEqual(400);
         // The inspector only got an answer after execSync returned: neither
         // the stack nor the profile it would carry is the stall, so neither
-        // is used, and the alert says why instead of naming this file.
+        // is used. The earlier alert names the location as unknown.
         const message = JSON.parse(fail.body).message as string;
         if (stall?.stackUnavailable !== 'answered-late') {
             // What held the capture slot, for the next CI failure.
@@ -336,7 +336,7 @@ describe('startStallWatchdog (real worker thread)', () => {
         expect(stall?.stack).toBeNull();
         expect(stall?.hottest).toBeUndefined();
         expect(stall?.stackUnavailable).toBe('answered-late');
-        expect(message).toContain('could not interrupt');
+        expect(message).toContain('no capture finished yet');
         expect(message).not.toContain('stall-watchdog.spec');
         expect(message).toContain('stalled');
     }, 60_000);
