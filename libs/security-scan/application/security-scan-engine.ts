@@ -737,8 +737,8 @@ export class SecurityScanEngine {
             // Older slices and opaque searches can leave gaps in the
             // dependency list. The scan still counts the class as examined.
             const reusable = new Set(
-                (result.examinedClasses ?? []).filter(
-                    (c) => Array.isArray(result.readByClass?.[c]),
+                (result.examinedClasses ?? []).filter((c) =>
+                    Array.isArray(result.readByClass?.[c]),
                 ),
             );
             const covered = blobs.size
@@ -2476,6 +2476,9 @@ function withoutFiles(
 
 /** Search output has no complete list of the files that supplied evidence. */
 function filesRead(output: AgentLoopOutput): string[] | null {
+    // The finder tool calls omit the harness verifier, and its verdict
+    // evidence summary cannot account for every search dependency.
+    if (output.verification?.decisions.length) return null;
     const read: string[] = [];
     for (const call of output?.toolCalls ?? []) {
         const tool = call.toolName ?? call.tool;

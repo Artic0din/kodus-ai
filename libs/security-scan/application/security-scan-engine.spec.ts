@@ -3674,7 +3674,9 @@ describe('incremental scans', () => {
             });
             expect(initial.findings).toEqual([]);
             expect(initial.refuted).toHaveLength(1);
-            const coverage = onUnitDone.mock.calls.flatMap((call) => call[3] ?? []);
+            const coverage = onUnitDone.mock.calls.flatMap(
+                (call) => call[3] ?? [],
+            );
             runLens.mockClear();
 
             await engine.run({
@@ -3690,7 +3692,7 @@ describe('incremental scans', () => {
         },
     );
 
-    it.each(['readFile', 'grep', 'legacy'])(
+    it.each(['readFile', 'grep', 'internal verifier', 'legacy'])(
         'records safe coverage after a slice resumes (%s)',
         async (source) => {
             const service = 'src/orders/orders.service.ts';
@@ -3712,6 +3714,28 @@ describe('incremental scans', () => {
                 .fn()
                 .mockResolvedValueOnce({
                     ...completed,
+                    ...(source === 'internal verifier' && {
+                        verification: {
+                            beforeCount: 1,
+                            afterCount: 0,
+                            droppedByVerifier: 1,
+                            droppedByEvidenceFilter: 0,
+                            decisions: [
+                                {
+                                    index: 0,
+                                    relevantFile: controller,
+                                    action: 'drop',
+                                    parseMode: 'tool',
+                                    rationale:
+                                        'Policy is enforced in another file.',
+                                    verifierEvidence: {
+                                        strongFiles: [service],
+                                        weakFiles: [],
+                                    },
+                                },
+                            ],
+                        },
+                    }),
                     toolCalls: [
                         {
                             tool: source === 'grep' ? 'grep' : 'readFile',
@@ -3751,7 +3775,7 @@ describe('incremental scans', () => {
             if (source === 'readFile') {
                 expect(saved.readByClass?.authz).toEqual([service]);
             }
-            if (source === 'grep') {
+            if (source === 'grep' || source === 'internal verifier') {
                 expect(saved.readByClass?.authz).toBeNull();
             }
             const progress: ScanUnitProgress = { ...saved };
@@ -3761,9 +3785,9 @@ describe('incremental scans', () => {
 
             await engine.run({ ...params, progress: [progress] });
 
-            expect(runLens.mock.calls.map(([input]) => input.agentName)).toEqual(
-                ['security-scan-injection'],
-            );
+            expect(
+                runLens.mock.calls.map(([input]) => input.agentName),
+            ).toEqual(['security-scan-injection']);
             const [finished, , , coverage] = onUnitDone.mock.calls[0];
             expect(finished.state).toBe('done');
             expect(coverage).toContainEqual({

@@ -1264,8 +1264,15 @@ describe('IssuesRepository — one issue per root cause', () => {
         expect(folded).toBe(true);
         const [holderFilter, holderUpdate] = model.updateOne.mock
             .calls[0] as any;
+        expect(model.findOne).toHaveBeenCalledWith(
+            expect.objectContaining({
+                fingerprint: 'fp-1',
+                status: IssueStatus.OPEN,
+            }),
+        );
         expect(holderFilter).toEqual({
             _id: 'i-1',
+            status: IssueStatus.OPEN,
             occurrences: { $exists: false },
             severity: 'medium',
             ownSeverity: { $exists: false },

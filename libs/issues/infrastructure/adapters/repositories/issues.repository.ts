@@ -591,7 +591,11 @@ export class IssuesRepository implements IIssuesRepository {
                 .lean()
                 .exec(),
             this.issuesModel
-                .findOne({ ...scope, fingerprint: params.into })
+                .findOne({
+                    ...scope,
+                    fingerprint: params.into,
+                    status: IssueStatus.OPEN,
+                })
                 .lean()
                 .exec(),
         ]);
@@ -626,6 +630,7 @@ export class IssuesRepository implements IIssuesRepository {
         const moved = await this.issuesModel.updateOne(
             {
                 _id: holder._id,
+                status: IssueStatus.OPEN,
                 occurrences: holder.occurrences ?? { $exists: false },
                 ...sameSeverity(holder),
             },
