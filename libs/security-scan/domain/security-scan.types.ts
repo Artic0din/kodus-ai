@@ -63,6 +63,8 @@ export interface ScanUnitProgress {
      */
     lensesRun?: VulnClass[];
     lensesExamined?: VulnClass[];
+    /** Evidence dependencies collected by each lens before the slice ended. */
+    readByClass?: Partial<Record<VulnClass, string[]>>;
     /**
      * On a unit carried from an earlier scan of the same commit that its
      * limit stopped halfway: the classes that scan read to the end. They do

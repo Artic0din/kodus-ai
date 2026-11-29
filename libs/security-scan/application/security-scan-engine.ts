@@ -473,17 +473,16 @@ export class SecurityScanEngine {
                     },
                 });
             }
-            // What an earlier scan concluded and still holds is not read
-            // again: the plan, the planner's additions and the revisits of
-            // open findings hold only files that changed or were never read.
+            // Reuse coverage for the ordinary plan. Open findings still
+            // need another reading to confirm a fix after an earlier miss.
             const toRead = unchanged.size
                 ? withoutFiles(surface, unchanged)
                 : surface;
             const readable = unchanged.size
                 ? new Set(listing.filter((f) => !unchanged.has(f)))
                 : existingFiles;
-            units = withoutHeldClasses(
-                withRevisits(
+            units = withRevisits(
+                withoutHeldClasses(
                     await this.plan(
                         params,
                         toRead,
@@ -491,12 +490,10 @@ export class SecurityScanEngine {
                         readable,
                         languages,
                     ),
-                    (params.revisit ?? []).filter(
-                        (r) => !unchanged.has(r.filePath),
-                    ),
-                    readable,
+                    held,
                 ),
-                held,
+                params.revisit ?? [],
+                existingFiles,
             );
             // Candidates the plan does not hold: past its limit, or crowded
             // out by files the planner added. Only files a lens would read
@@ -511,8 +508,8 @@ export class SecurityScanEngine {
                 (c) => !planned.has(c.file) && !unchanged.has(c.file),
             ).length;
             if (params.mode === 'incremental') {
-                planGaps.unchangedFiles = candidates.filter((c) =>
-                    unchanged.has(c.file),
+                planGaps.unchangedFiles = candidates.filter(
+                    (c) => unchanged.has(c.file) && !planned.has(c.file),
                 ).length;
             }
             await params.onPlanned?.(units, languages);
@@ -637,6 +634,7 @@ export class SecurityScanEngine {
                             ? {
                                   lensesRun: result.lensesRun,
                                   lensesExamined: result.lensesExamined,
+                                  readByClass: result.readByClass,
                                   ...(result.lensesInherited?.length
                                       ? {
                                             lensesInherited:
@@ -662,6 +660,7 @@ export class SecurityScanEngine {
                         findings: 0,
                         lensesRun: result.lensesRun,
                         lensesExamined: result.lensesExamined,
+                        readByClass: result.readByClass,
                         ...(result.lensesInherited?.length
                             ? { lensesInherited: result.lensesInherited }
                             : {}),
@@ -731,13 +730,17 @@ export class SecurityScanEngine {
                 );
             }
             findings.push(...result.findings);
-            // Only a class read to the end is a conclusion that holds; a class
-            // of the unit that was not is recorded as incomplete, so an
-            // earlier conclusion of it no longer keeps the file out.
-            const examinedHere = new Set(result.examinedClasses ?? []);
+            // Older slices only saved which lenses finished. Their findings
+            // still count, but without the recorded dependencies the
+            // conclusion cannot be reused on a later commit.
+            const reusable = new Set(
+                (result.examinedClasses ?? []).filter(
+                    (c) => result.readByClass?.[c] !== undefined,
+                ),
+            );
             const covered = blobs.size
                 ? [
-                      ...[...examinedHere].map((vulnerabilityClass) =>
+                      ...[...reusable].map((vulnerabilityClass) =>
                           coverageEntryOf({
                               file: unit.file,
                               vulnerabilityClass,
@@ -751,7 +754,7 @@ export class SecurityScanEngine {
                           }),
                       ),
                       ...unit.classes
-                          .filter((c) => !examinedHere.has(c))
+                          .filter((c) => !reusable.has(c))
                           .map((vulnerabilityClass) => {
                               const entry = coverageEntryOf({
                                   file: unit.file,
@@ -1270,7 +1273,9 @@ export class SecurityScanEngine {
         // Earlier findings one of this unit's repeated.
         const sighted: ScanReportedFinding[] = [];
         // The files each class's lens read: the evidence its conclusion holds on.
-        const readByClass: Partial<Record<VulnClass, string[]>> = {};
+        const readByClass: Partial<Record<VulnClass, string[]>> = {
+            ...resume?.readByClass,
+        };
         const progressSoFar = () => ({
             sighted,
             refuted,

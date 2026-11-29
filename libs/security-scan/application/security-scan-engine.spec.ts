@@ -22,11 +22,15 @@ jest.mock('@libs/common/utils/document', () => {
 });
 
 import { ScanBudgetMeter } from '../domain/budget-meter';
+import type { ScanUnit, ScanUnitProgress } from '../domain/security-scan.types';
 import type { SurfaceMap } from '../domain/surface/surface.types';
 import { admitRequest, reportUsage } from '@libs/llm/usage-meter';
 import { buildPlatformEmbedder } from '@libs/common/utils/document';
 
-import { SecurityScanEngine } from './security-scan-engine';
+import {
+    SecurityScanEngine,
+    type SecurityScanEngineParams,
+} from './security-scan-engine';
 
 const RATES = {
     input: { default: 1e-6 },
@@ -3409,6 +3413,34 @@ describe('incremental scans', () => {
         expect(result.unchangedFiles).toBe(1);
     });
 
+    it('revisits the class of an open finding even when coverage still holds', async () => {
+        const runLens = fakeLens(() => []);
+        const engine = new SecurityScanEngine({
+            runLens,
+            llm: fakeLlm({ units: [] }),
+            collectSurface: jest.fn(async () => SURFACE),
+        });
+
+        const result = await engine.run({
+            ...baseParams(),
+            sandbox: stagedSandbox(),
+            meter: new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+            mode: 'incremental',
+            coverage: ledger(),
+            revisit: [{ filePath: controller, vulnerabilityClass: 'authz' }],
+        });
+
+        expect(
+            result.units.find((unit) => unit.file === controller)?.classes,
+        ).toEqual(['authz']);
+        expect(
+            result.examinedByClass.find(
+                (area) => area.vulnerabilityClass === 'authz',
+            )?.filePaths,
+        ).toContain(controller);
+        expect(result.unchangedFiles).toBe(0);
+    });
+
     it('reads it again when a file its conclusion leaned on changed', async () => {
         const runLens = fakeLens(() => []);
         const engine = new SecurityScanEngine({
@@ -3598,6 +3630,85 @@ describe('incremental scans', () => {
             ],
         });
     });
+
+    it.each([true, false])(
+        'records safe coverage after a slice resumes (evidence saved: %s)',
+        async (evidenceSaved) => {
+            const service = 'src/orders/orders.service.ts';
+            const unit: ScanUnit = {
+                id: 'c',
+                file: controller,
+                relatedFiles: [],
+                language: 'typescript',
+                classes: ['authz', 'injection'],
+                priority: 90,
+                reasons: [],
+            };
+            let now = 0;
+            const completed = {
+                findings: { reasoning: '', suggestions: [] },
+                finishReason: 'completed' as const,
+            };
+            const runLens = jest
+                .fn()
+                .mockResolvedValueOnce({
+                    ...completed,
+                    toolCalls: [{ tool: 'readFile', args: { path: service } }],
+                })
+                .mockImplementationOnce(async () => {
+                    now = 20_000;
+                    return completed;
+                })
+                .mockResolvedValue(completed);
+            const engine = new SecurityScanEngine({
+                runLens,
+                llm: fakeLlm(),
+                collectSurface: jest.fn(async () => SURFACE),
+                now: () => now,
+            });
+            const onUnitDone = jest.fn<
+                Promise<void>,
+                Parameters<NonNullable<SecurityScanEngineParams['onUnitDone']>>
+            >(async () => undefined);
+            const params = {
+                ...baseParams(),
+                sandbox: stagedSandbox(),
+                meter: new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+                units: [unit],
+                onUnitDone,
+            };
+
+            await engine.run({ ...params, deadlineAt: 10_000 });
+            const [saved] = onUnitDone.mock.calls[0];
+            expect(saved).toMatchObject({
+                state: 'pending',
+                lensesExamined: ['authz'],
+            });
+            if (evidenceSaved) {
+                expect(saved.readByClass?.authz).toEqual([service]);
+            }
+            const progress: ScanUnitProgress = { ...saved };
+            if (!evidenceSaved) delete progress.readByClass;
+            onUnitDone.mockClear();
+            runLens.mockClear();
+
+            await engine.run({ ...params, progress: [progress] });
+
+            expect(runLens.mock.calls.map(([input]) => input.agentName)).toEqual(
+                ['security-scan-injection'],
+            );
+            const [finished, , , coverage] = onUnitDone.mock.calls[0];
+            expect(finished.state).toBe('done');
+            expect(coverage).toContainEqual({
+                filePath: controller,
+                vulnerabilityClass: 'authz',
+                blob: BLOBS[controller],
+                ...(evidenceSaved
+                    ? { evidence: [{ file: service, blob: BLOBS[service] }] }
+                    : { evidence: [], incomplete: true }),
+            });
+        },
+    );
 });
 
 describe('a bounded piece of work per job', () => {
