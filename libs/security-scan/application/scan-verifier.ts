@@ -63,8 +63,8 @@ export interface ScanVerdict {
     rationale: string;
     /** False when no verdict was read: the finding is kept as reported. */
     judged: boolean;
-    /** Repository paths the judgment may depend on. */
-    readFiles?: string[];
+    /** Repository paths the judgment may depend on. Null means untracked evidence. */
+    readFiles?: string[] | null;
 }
 
 export interface ScanVerifyRequest {
@@ -170,8 +170,12 @@ export function readScanVerdict(state: RunState): ScanVerdict {
         const severity = String(raw.severity ?? '').toLowerCase();
         const assumption =
             typeof raw.assumption === 'string' ? raw.assumption.trim() : '';
-        const readFiles = new Set<string>();
+        let readFiles: Set<string> | null = new Set();
         for (const call of collectVerifierToolCalls(state) ?? []) {
+            if (call.name === 'grep') {
+                readFiles = null;
+                break;
+            }
             const path =
                 call.args?.path || call.args?.filePath || call.args?.file;
             if (call.name !== 'readFile' || typeof path !== 'string') continue;
@@ -186,7 +190,8 @@ export function readScanVerdict(state: RunState): ScanVerdict {
             assumption: assumption || undefined,
             rationale: verdict.rationale ?? '',
             judged: true,
-            ...(readFiles.size ? { readFiles: [...readFiles] } : {}),
+            ...(readFiles === null && { readFiles: null }),
+            ...(readFiles?.size ? { readFiles: [...readFiles] } : {}),
         };
     }
     return unjudged(`the verifier ended ${state.status} without a verdict`);

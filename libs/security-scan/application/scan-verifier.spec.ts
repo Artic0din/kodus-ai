@@ -35,7 +35,7 @@ describe('readScanVerdict', () => {
                                     input: { path: '', file: 'src/access.ts' },
                                 },
                                 {
-                                    name: 'grep',
+                                    name: 'listDir',
                                     input: { path: 'src/other.ts' },
                                 },
                             ],
@@ -62,6 +62,34 @@ describe('readScanVerdict', () => {
             rationale: 'RABBITMQ_DEFAULT_USER replaces guest',
             judged: true,
             readFiles: ['src/guard.ts', 'src/policy.ts', 'src/access.ts'],
+        });
+    });
+
+    it('marks a verdict based on a search as having untracked dependencies', () => {
+        const verdict = readScanVerdict(
+            state({
+                steps: [
+                    {
+                        message: {
+                            toolCalls: [
+                                { name: 'grep', output: 'src/guard.ts:5:check' },
+                            ],
+                        },
+                    },
+                ],
+                artifacts: [
+                    {
+                        type: SCAN_VERIFY_TOOL,
+                        payload: { keep: false, rationale: 'Found the guard.' },
+                    },
+                ],
+            }),
+        );
+
+        expect(verdict).toMatchObject({
+            judged: true,
+            keep: false,
+            readFiles: null,
         });
     });
 

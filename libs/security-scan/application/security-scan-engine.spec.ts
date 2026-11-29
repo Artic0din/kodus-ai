@@ -3584,7 +3584,6 @@ describe('incremental scans', () => {
                         tool: 'readFile',
                         args: { path: 'src/orders/orders.service.ts' },
                     },
-                    { tool: 'grep', args: { pattern: 'x' } },
                 ],
             } as any;
         });
@@ -3631,64 +3630,69 @@ describe('incremental scans', () => {
         });
     });
 
-    it('rechecks a file when evidence read only by its verifier changes', async () => {
-        const guard = 'src/orders/orders.service.ts';
-        const runLens = fakeLens((file, cls) =>
-            file === controller && cls === 'authz' ? [IDOR] : [],
-        );
-        const engine = new SecurityScanEngine({
-            runLens,
-            llm: fakeLlm(),
-            collectSurface: jest.fn(async () => SURFACE),
-            verify: async () => ({
-                keep: false,
-                rationale: 'The service restricts access to the owner.',
-                judged: true,
-                readFiles: [guard],
-            }),
-        });
-        const onUnitDone = jest.fn<
-            Promise<void>,
-            Parameters<NonNullable<SecurityScanEngineParams['onUnitDone']>>
-        >(async () => undefined);
-        const params = {
-            ...baseParams(),
-            sandbox: stagedSandbox(),
-            meter: new ScanBudgetMeter({ maxUsd: 100 }, RATES),
-        };
-        const initial = await engine.run({
-            ...params,
-            units: [
-                {
-                    id: 'c',
-                    file: controller,
-                    relatedFiles: [],
-                    language: 'typescript',
-                    classes: ['authz'],
-                    priority: 90,
-                    reasons: [],
-                },
-            ],
-            onUnitDone,
-        });
-        expect(initial.findings).toEqual([]);
-        expect(initial.refuted).toHaveLength(1);
-        const coverage = onUnitDone.mock.calls.flatMap((call) => call[3] ?? []);
-        runLens.mockClear();
-
-        await engine.run({
-            ...params,
-            mode: 'incremental',
-            sandbox: stagedSandbox({ ...BLOBS, [guard]: 'changed-guard' }),
-            coverage,
-        });
-
-        expect(filesLensed(runLens)).toContain(controller);
-    });
-
     it.each([true, false])(
-        'records safe coverage after a slice resumes (evidence saved: %s)',
-        async (evidenceSaved) => {
+        'rechecks a file when verifier evidence changes or is untracked (changed: %s)',
+        async (changed) => {
+            const guard = 'src/orders/orders.service.ts';
+            const runLens = fakeLens((file, cls) =>
+                file === controller && cls === 'authz' ? [IDOR] : [],
+            );
+            const engine = new SecurityScanEngine({
+                runLens,
+                llm: fakeLlm(),
+                collectSurface: jest.fn(async () => SURFACE),
+                verify: async () => ({
+                    keep: false,
+                    rationale: 'The service restricts access to the owner.',
+                    judged: true,
+                    readFiles: changed ? [guard] : null,
+                }),
+            });
+            const onUnitDone = jest.fn<
+                Promise<void>,
+                Parameters<NonNullable<SecurityScanEngineParams['onUnitDone']>>
+            >(async () => undefined);
+            const params = {
+                ...baseParams(),
+                sandbox: stagedSandbox(),
+                meter: new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+            };
+            const initial = await engine.run({
+                ...params,
+                units: [
+                    {
+                        id: 'c',
+                        file: controller,
+                        relatedFiles: [],
+                        language: 'typescript',
+                        classes: ['authz'],
+                        priority: 90,
+                        reasons: [],
+                    },
+                ],
+                onUnitDone,
+            });
+            expect(initial.findings).toEqual([]);
+            expect(initial.refuted).toHaveLength(1);
+            const coverage = onUnitDone.mock.calls.flatMap((call) => call[3] ?? []);
+            runLens.mockClear();
+
+            await engine.run({
+                ...params,
+                mode: 'incremental',
+                sandbox: stagedSandbox(
+                    changed ? { ...BLOBS, [guard]: 'changed-guard' } : BLOBS,
+                ),
+                coverage,
+            });
+
+            expect(filesLensed(runLens)).toContain(controller);
+        },
+    );
+
+    it.each(['readFile', 'grep', 'legacy'])(
+        'records safe coverage after a slice resumes (%s)',
+        async (source) => {
             const service = 'src/orders/orders.service.ts';
             const unit: ScanUnit = {
                 id: 'c',
@@ -3708,7 +3712,12 @@ describe('incremental scans', () => {
                 .fn()
                 .mockResolvedValueOnce({
                     ...completed,
-                    toolCalls: [{ tool: 'readFile', args: { path: service } }],
+                    toolCalls: [
+                        {
+                            tool: source === 'grep' ? 'grep' : 'readFile',
+                            args: { path: service },
+                        },
+                    ],
                 })
                 .mockImplementationOnce(async () => {
                     now = 20_000;
@@ -3739,11 +3748,14 @@ describe('incremental scans', () => {
                 state: 'pending',
                 lensesExamined: ['authz'],
             });
-            if (evidenceSaved) {
+            if (source === 'readFile') {
                 expect(saved.readByClass?.authz).toEqual([service]);
             }
+            if (source === 'grep') {
+                expect(saved.readByClass?.authz).toBeNull();
+            }
             const progress: ScanUnitProgress = { ...saved };
-            if (!evidenceSaved) delete progress.readByClass;
+            if (source === 'legacy') delete progress.readByClass;
             onUnitDone.mockClear();
             runLens.mockClear();
 
@@ -3758,7 +3770,7 @@ describe('incremental scans', () => {
                 filePath: controller,
                 vulnerabilityClass: 'authz',
                 blob: BLOBS[controller],
-                ...(evidenceSaved
+                ...(source === 'readFile'
                     ? { evidence: [{ file: service, blob: BLOBS[service] }] }
                     : { evidence: [], incomplete: true }),
             });

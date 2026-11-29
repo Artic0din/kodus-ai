@@ -734,12 +734,11 @@ export class SecurityScanEngine {
                 );
             }
             findings.push(...result.findings);
-            // Older slices only saved which lenses finished. Their findings
-            // still count, but without the recorded dependencies the
-            // conclusion cannot be reused on a later commit.
+            // Older slices and opaque searches can leave gaps in the
+            // dependency list. The scan still counts the class as examined.
             const reusable = new Set(
                 (result.examinedClasses ?? []).filter(
-                    (c) => result.readByClass?.[c] !== undefined,
+                    (c) => Array.isArray(result.readByClass?.[c]),
                 ),
             );
             const covered = blobs.size
@@ -1277,8 +1276,15 @@ export class SecurityScanEngine {
         // Earlier findings one of this unit's repeated.
         const sighted: ScanReportedFinding[] = [];
         // The files each class's lens read: the evidence its conclusion holds on.
-        const readByClass: Partial<Record<VulnClass, string[]>> = {
+        const readByClass: NonNullable<ScanUnitProgress['readByClass']> = {
             ...resume?.readByClass,
+        };
+        const recordFiles = (vulnClass: VulnClass, files: string[] | null) => {
+            const previous = readByClass[vulnClass];
+            readByClass[vulnClass] =
+                files === null || previous === null
+                    ? null
+                    : [...new Set([...(previous ?? []), ...files])];
         };
         const progressSoFar = () => ({
             sighted,
@@ -1371,12 +1377,7 @@ export class SecurityScanEngine {
                     });
                     output = await run();
                 }
-                readByClass[vulnClass] = [
-                    ...new Set([
-                        ...(readByClass[vulnClass] ?? []),
-                        ...filesRead(output),
-                    ]),
-                ];
+                recordFiles(vulnClass, filesRead(output));
                 if (
                     signal.aborted ||
                     (params.deadlineAt !== undefined &&
@@ -1496,13 +1497,8 @@ export class SecurityScanEngine {
                     ) {
                         return { findings, aborted: true, ...progressSoFar() };
                     }
-                    if (verdict.readFiles?.length) {
-                        readByClass[vulnClass] = [
-                            ...new Set([
-                                ...(readByClass[vulnClass] ?? []),
-                                ...verdict.readFiles,
-                            ]),
-                        ];
+                    if (verdict.readFiles !== undefined) {
+                        recordFiles(vulnClass, verdict.readFiles);
                     }
                     if (!verdict.keep) {
                         refuted.push({
@@ -2478,11 +2474,13 @@ function withoutFiles(
     };
 }
 
-/** The repository files a lens run read with its readFile tool. */
-function filesRead(output: AgentLoopOutput): string[] {
+/** Search output has no complete list of the files that supplied evidence. */
+function filesRead(output: AgentLoopOutput): string[] | null {
     const read: string[] = [];
     for (const call of output?.toolCalls ?? []) {
-        if ((call.toolName ?? call.tool) !== 'readFile') continue;
+        const tool = call.toolName ?? call.tool;
+        if (tool === 'grep') return null;
+        if (tool !== 'readFile') continue;
         const args = (call.args ?? {}) as Record<string, unknown>;
         const file = args.path ?? args.filePath ?? args.file;
         if (typeof file === 'string' && file.trim()) {
@@ -2512,7 +2510,7 @@ export interface RefutedFinding {
 interface AuditResult {
     findings: ScanFinding[];
     /** The files each class's lens read. */
-    readByClass?: Partial<Record<VulnClass, string[]>>;
+    readByClass?: ScanUnitProgress['readByClass'];
     /** Findings the independent check refuted: not reported. */
     refuted?: RefutedFinding[];
     /** Earlier findings one of the unit's repeated, so dropped. */
