@@ -286,6 +286,49 @@ describe('IntegrationOAuthService — a grant that can no longer be refreshed', 
         }
     });
 
+    it('keeps connection capacity available while separate grants refresh', async () => {
+        await storeExpired({ refreshToken: 'fixture-refresh' });
+        const state = await service.getOAuthState(ORG, INT);
+        if (!state) throw new Error('Expected a stored grant');
+        const integrationIds = Array.from(
+            { length: 8 },
+            (_, index) => `grant-${index}`,
+        );
+        await Promise.all(
+            integrationIds.map((id) =>
+                service.saveOAuthState(
+                    ORG,
+                    id,
+                    MCPIntegrationOAuthStatus.ACTIVE,
+                    state,
+                ),
+            ),
+        );
+        let release: () => void = () => undefined;
+        const provider = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        jest.mocked(axios.post).mockImplementation(async () => {
+            await provider;
+            return {
+                status: 200,
+                data: { access_token: 'renewed-access', expires_in: 3600 },
+            };
+        });
+        const transaction = jest.spyOn(repository.manager, 'transaction');
+        const requests = integrationIds.map((integrationId) =>
+            service.resolveManagedAuthHeaders(ORG, integrationId),
+        );
+        try {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            expect(transaction).toHaveBeenCalledTimes(4);
+        } finally {
+            release();
+            await Promise.all(requests);
+        }
+        expect(transaction).toHaveBeenCalledTimes(8);
+    });
+
     it('shares a failed refresh attempt and allows the next request to retry', async () => {
         await storeExpired({ refreshToken: 'fixture-refresh' });
         jest.mocked(axios.post).mockResolvedValue({

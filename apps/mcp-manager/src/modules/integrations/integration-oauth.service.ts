@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
+import pLimit from 'p-limit';
 import { EncryptionUtils } from '../../common/utils/encryption';
 import {
     buildAuthorizationUrl,
@@ -61,6 +62,9 @@ type RefreshResult = {
 const REFRESH_LOCK_WAIT_MS = 20_000;
 /** Between two tries for the lock; a waiter holds no connection meanwhile. */
 const REFRESH_LOCK_POLL_MS = 200;
+// The smallest manager pool has ten connections. Token calls must leave
+// capacity for other database work.
+const MAX_REFRESH_TRANSACTIONS = 4;
 
 /**
  * Whether two token sets are the same grant state. Both tokens count: a
@@ -82,6 +86,7 @@ type IntegrationOAuthState = Partial<
 @Injectable()
 export class IntegrationOAuthService {
     private readonly logger: Logger = new Logger(IntegrationOAuthService.name);
+    private readonly refreshTransaction = pLimit(MAX_REFRESH_TRANSACTIONS);
     private readonly pendingRefreshes = new Map<
         string,
         Promise<RefreshResult>
@@ -356,8 +361,9 @@ export class IntegrationOAuthService {
         const key = `mcp-oauth-refresh:${organizationId}:${integrationId}`;
         const deadline = Date.now() + REFRESH_LOCK_WAIT_MS;
         for (;;) {
-            const attempt =
-                await this.integrationOAuthRepository.manager.transaction(
+            const attempt = await this.refreshTransaction(async () => {
+                if (Date.now() >= deadline) return { locked: false as const };
+                return this.integrationOAuthRepository.manager.transaction(
                     async (manager) => {
                         const [row] = await manager.query(
                             'SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS locked',
@@ -378,6 +384,7 @@ export class IntegrationOAuthService {
                         };
                     },
                 );
+            });
             if (attempt.locked) return attempt.value;
             if (Date.now() >= deadline) {
                 throw new Error(
