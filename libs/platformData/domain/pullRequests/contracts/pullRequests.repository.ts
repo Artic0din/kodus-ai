@@ -1,5 +1,6 @@
 import type {
     UpdateSuggestionOptions,
+    KodyChangeRequestFinding,
     KodyChangeRequestRecord,
 } from '@libs/platformData/domain/pullRequests/interfaces/pullRequests.interface';
 import { PullRequestState } from '@libs/core/domain/enums/pullRequestState.enum';
@@ -21,6 +22,11 @@ import {
     SuggestionCountsBySeverity,
 } from '../interfaces/pullRequests.interface';
 
+import type {
+    CustomAgentFindingsScope,
+    CustomAgentSuggestionRow,
+    UnfollowedCitationRow,
+} from '@libs/platformData/domain/pullRequests/interfaces/custom-agent-findings.interface';
 export const PULL_REQUESTS_REPOSITORY_TOKEN = Symbol.for(
     'PullRequestsRepository',
 );
@@ -67,7 +73,18 @@ export interface BulkApplyResult {
 }
 
 export interface IPullRequestsRepository {
-    getNativeCollection(): any;
+    /**
+     * Each custom agent's stored findings (file and PR level) in one
+     * repository, one row per agent, pull request and statuses. Analytics
+     * read: off the primary, bounded.
+     */
+    findCustomAgentSuggestionRows(
+        scope: CustomAgentFindingsScope,
+    ): Promise<CustomAgentSuggestionRow[]>;
+    /** Dropped custom-agent findings that cited a file the agent does not follow. */
+    findUnfollowedCustomAgentCitations(
+        scope: CustomAgentFindingsScope,
+    ): Promise<UnfollowedCitationRow[]>;
 
     setApprovalReasonDeliveryFailure(
         organizationId: string,
@@ -84,6 +101,7 @@ export interface IPullRequestsRepository {
     findById(uuid: string): Promise<PullRequestsEntity | null>;
     findOne(
         filter?: Partial<IPullRequests>,
+        projection?: Record<string, 0 | 1>,
     ): Promise<PullRequestsEntity | null>;
     find(filter?: Partial<IPullRequests>): Promise<PullRequestsEntity[]>;
     findPRNumbersByTitleAndOrganization(
@@ -95,11 +113,13 @@ export interface IPullRequestsRepository {
         prNumber: number,
         repositoryName: string,
         organizationAndTeamData: OrganizationAndTeamData,
+        projection?: Record<string, 0 | 1>,
     ): Promise<PullRequestsEntity | null>;
     findByNumberAndRepositoryId(
         prNumber: number,
         repositoryId: string,
         organizationAndTeamData: OrganizationAndTeamData,
+        projection?: Record<string, 0 | 1>,
     ): Promise<PullRequestsEntity | null>;
     findByNumberAndRepositoryIdOptimized(
         prNumber: number,
@@ -162,6 +182,10 @@ export interface IPullRequestsRepository {
         organizationId: string,
         repositoryIds: string[],
     ): Promise<boolean>;
+    findPullRequestAuthorLabelsByIds(
+        organizationId: string,
+        userIds: string[],
+    ): Promise<Array<{ id: string; name: string; username: string }>>;
     // Keys of open PRs, optionally only those with an unresolved delivered
     // suggestion. `truncated` = more than `limit` exist; the keys are partial.
     findOpenPullRequestKeys(
@@ -195,6 +219,15 @@ export interface IPullRequestsRepository {
             unresolvedOnly?: boolean;
             openOnly?: boolean;
         },
+    ): Promise<number>;
+    /**
+     * Pull requests an author opened in the organization, counting no further
+     * than `limit`: callers that only tell 0, 1 and "more" apart stop there.
+     */
+    countByAuthor(
+        organizationId: string,
+        authorId: string,
+        limit: number,
     ): Promise<number>;
     findFileWithSuggestions(
         prnumber: number,
@@ -273,6 +306,17 @@ export interface IPullRequestsRepository {
         request: KodyChangeRequestRecord,
     ): Promise<boolean>;
     /**
+     * Adds a summary comment to the request made at `requestedAt`; a record
+     * cleared or replaced since then is left alone.
+     */
+    addKodyChangeRequestSummary(
+        organizationId: string,
+        repositoryId: string,
+        prNumber: number,
+        requestedAt: string,
+        summaryCommentId: string,
+    ): Promise<boolean>;
+    /**
      * Forgets the request read at `requestedAt`. One made since then stays:
      * it is a different request, over findings the reader did not see.
      */
@@ -293,10 +337,22 @@ export interface IPullRequestsRepository {
     findOpenPullRequestsWithKodyChangeRequest(
         organizationId: string,
     ): Promise<IPullRequestWithKodyChangeRequest[]>;
+    /** The stored state of the suggestions behind a change request. */
+    findKodyChangeRequestFindings(
+        organizationId: string,
+        repositoryId: string,
+        prNumber: number,
+        suggestionIds: string[],
+    ): Promise<KodyChangeRequestFinding[]>;
     findPullRequestsWithDeliveredSuggestions(
         organizationId: string,
         prNumbers: number[],
         status: string | string[],
+        /**
+         * The (repository, number) pairs, when the caller knows them: read in
+         * their place, one repository at a time.
+         */
+        pullRequestRefs?: Array<{ repositoryId: string; number: number }>,
     ): Promise<IPullRequestWithDeliveredSuggestions[]>;
     findPullRequestsWithoutDeliveredSuggestionsForApproval(
         organizationId: string,
@@ -351,6 +407,14 @@ export interface IPullRequestsRepository {
         totalDeleted: number;
         totalChanges: number;
     }>;
+    /**
+     * Sets the PR totals to the sum of its stored files, in one server-side
+     * update that writes only when they differ. True when it wrote.
+     */
+    refreshFileTotalsIfStale(
+        prUuid: string,
+        organizationId: string,
+    ): Promise<boolean>;
 
     /**
      * Server-side sum of the UTF-8 bytes embedded in `files[].patch` for one

@@ -1,5 +1,5 @@
 import { frozenContext } from '../../../../test/fixtures/frozen-pipeline-context';
-import { AgentReviewStage } from './agent-review.stage';
+import { AgentReviewStage, snapLinesToDiff } from './agent-review.stage';
 import { CodeReviewPipelineContext } from '../context/code-review-pipeline.context';
 import { resolveAgentPrompt } from '@libs/common/utils/codeManagement/suggestion-comment-blocks';
 import { LLM } from '@libs/llm/llm';
@@ -376,6 +376,61 @@ describe('a kody_rules finding with a line but no file goes PR-level, not discar
             /:0/,
         );
     });
+
+    // #2420: the file IS in the PR and has a real patch, but the rule cited no
+    // line (a rule about the PR itself, such as the title). The anchor pass
+    // used to fill in the file's first hunk, so the PR-level routing below saw
+    // a line and posted the finding inline on an unrelated changed line.
+    it('keeps a line-less finding on a file with a real patch at PR level instead of snapping it to the first hunk', async () => {
+        const result = await run([
+            ruleFinding({
+                relevantLinesStart: undefined,
+                relevantLinesEnd: undefined,
+                brokenKodyRulesIds: ['rule-about-the-pr'],
+                oneSentenceSummary:
+                    'PR title does not follow the required scope pattern',
+            }),
+        ]);
+
+        expect(result.validSuggestionsByPR).toHaveLength(1);
+        expect(inlineSuggestionsOf(result)).toEqual([]);
+        expect(result.validSuggestionsByPR[0].suggestionContent).toContain(
+            '`src/user.ts`',
+        );
+        // The snap would have cited the first hunk (line 10); no line was given.
+        expect(result.validSuggestionsByPR[0].suggestionContent).not.toMatch(
+            /src\/user\.ts:/,
+        );
+        // QA M14 on #2420: the posted text is cited and formatted, so the
+        // claim the next round's repeat check compares is kept as it was.
+        expect(result.validSuggestionsByPR[0].repeatClaim).toBe(
+            'this function is far too long',
+        );
+    });
+
+    // The input that made the first revision's `!isFileAnchored` exemption
+    // wrong: a rule that declared it needs enclosing scope, citing no line at
+    // all, on a file with a real patch. Snapping filled in the first hunk, so
+    // the finding posted inline on a line it never cited.
+    it('routes a line-less finding from a context-needing rule to PR level, not to the first hunk', async () => {
+        const result = await run([
+            ruleFinding({
+                relevantFile: 'src/user.ts',
+                relevantLinesStart: undefined,
+                relevantLinesEnd: undefined,
+                brokenKodyRulesIds: [CONTEXT_RULE],
+            }),
+        ]);
+
+        expect(result.validSuggestionsByPR).toHaveLength(1);
+        expect(inlineSuggestionsOf(result)).toEqual([]);
+        expect(result.validSuggestionsByPR[0].suggestionContent).toContain(
+            '`src/user.ts`',
+        );
+        expect(result.validSuggestionsByPR[0].suggestionContent).not.toMatch(
+            /src\/user\.ts:/,
+        );
+    });
 });
 
 /**
@@ -469,5 +524,219 @@ describe('a finding on a file whose diff the host withheld', () => {
                 relevantLinesStart: 11,
             });
         }
+    });
+});
+
+/**
+ * #2671 — a file moved without a content change has no hunks.
+ *
+ * GitHub reports a 100% similarity rename with no `patch` at all, so every
+ * inline attempt is rejected with 422 ("could not be resolved"). The finding
+ * was lost: the retry ladder collapsed it to a single line, that failed too,
+ * and the fallback suggestion replaced it. It has to be delivered where it can
+ * land, citing the file and the line it talks about — and only that shape may
+ * move, so the routing guards are asserted in the same case.
+ */
+describe('a finding on a file with no hunks (a pure rename)', () => {
+    const RENAMED = 'src/instrumentation-client.ts';
+    const renamedWithPatch = 'src/renamed-and-edited.ts';
+
+    const findingOn = (file: string, lines: [number, number]) => ({
+        relevantFile: file,
+        relevantLinesStart: lines[0],
+        relevantLinesEnd: lines[1],
+        label: 'general',
+        severity: 'medium',
+        oneSentenceSummary: 'the client instrumentation leaks the session id',
+        suggestionContent:
+            'the client instrumentation leaks the session id into every event',
+        improvedCode: '',
+    });
+
+    it('is delivered PR-level, citing file:line, and nothing else moves', async () => {
+        const result = await run(
+            [
+                // No hunk at all: this is the finding that used to be lost.
+                findingOn(RENAMED, [19, 30]),
+                // A rename that DID change content keeps its inline anchor.
+                findingOn(renamedWithPatch, [11, 12]),
+                // Naming a file the PR does not touch: still discarded, never
+                // promoted to an unanchored PR comment.
+                findingOn('src/elsewhere.ts', [11, 12]),
+            ],
+            {
+                changedFiles: [
+                    { filename: 'src/user.ts', patch: PATCH },
+                    // Exactly what the files API returns for a pure rename.
+                    {
+                        filename: RENAMED,
+                        previous_filename: 'src/instrumentation.ts',
+                        status: 'renamed',
+                    },
+                    {
+                        filename: renamedWithPatch,
+                        previous_filename: 'src/renamed.ts',
+                        status: 'renamed',
+                        patch: PATCH,
+                    },
+                ],
+            },
+        );
+
+        expect(result.validSuggestionsByPR).toHaveLength(1);
+        expect(result.validSuggestionsByPR[0].suggestionContent).toContain(
+            `\`${RENAMED}:19\``,
+        );
+
+        const inline = inlineSuggestionsOf(result);
+        expect(inline.map((s: any) => s.relevantFile)).toEqual([
+            renamedWithPatch,
+        ]);
+        expect(
+            inline.some((s: any) => s.relevantFile === 'src/elsewhere.ts'),
+        ).toBe(false);
+        // Same check on the list CreateFileCommentsStage posts from: the
+        // out-of-PR finding must not survive in either list, and the no-hunk
+        // one must not either (it is delivered PR-level only).
+        expect(
+            (result.validSuggestions ?? []).map((s: any) => s.relevantFile),
+        ).toEqual([renamedWithPatch]);
+    });
+
+    // A copy of an unchanged file has no hunks for the same reason.
+    it('also covers a file the PR copied unchanged', async () => {
+        const result = await run([findingOn(RENAMED, [19, 30])], {
+            changedFiles: [{ filename: RENAMED, status: 'copied' }],
+        });
+
+        expect(result.validSuggestionsByPR).toHaveLength(1);
+        expect(inlineSuggestionsOf(result)).toEqual([]);
+    });
+
+    // A patch can be present and still hold no hunk. GitLab sends a binary
+    // rename's diff as the bare "Binary files ... differ" line, and a change
+    // of mode alone comes without a patch (GitHub `changed`) or with an empty
+    // one (GitLab `modified`). None has a line a comment can sit on.
+    it.each([
+        [
+            'a GitLab binary rename',
+            {
+                filename: 'assets/logo-new.png',
+                status: 'renamed',
+                patch: 'Binary files a/assets/logo.png and b/assets/logo-new.png differ\n',
+            },
+        ],
+        [
+            'a GitHub mode-only change',
+            { filename: 'bin/deploy.sh', status: 'changed' },
+        ],
+        [
+            'a GitLab mode-only change',
+            { filename: 'bin/deploy.sh', status: 'modified', patch: '' },
+        ],
+    ])('is delivered PR-level for %s', async (_, file) => {
+        const result = await run([findingOn(file.filename, [3, 3])], {
+            changedFiles: [{ filename: 'src/user.ts', patch: PATCH }, file],
+        });
+
+        expect(result.validSuggestionsByPR).toHaveLength(1);
+        expect(result.validSuggestionsByPR[0].suggestionContent).toContain(
+            `\`${file.filename}:3\``,
+        );
+        expect(inlineSuggestionsOf(result)).toEqual([]);
+        expect(result.validSuggestions ?? []).toEqual([]);
+    });
+
+    // QA M32: the PR-level record was rebuilt from label, severity and rule
+    // ids only, so the agent's name and color fell off the comment's tag and
+    // the stored record no longer named the agent.
+    it("keeps a custom agent's finding attached to its agent", async () => {
+        const customAgent = {
+            id: 'agent-ledger',
+            name: 'Ledger Rules',
+            color: '#7B1FA2',
+        };
+        const result = await run(
+            [
+                {
+                    ...findingOn(RENAMED, [19, 19]),
+                    label: 'custom_agent',
+                    language: 'typescript',
+                    existingCode: 'line 19',
+                    customAgent,
+                },
+            ],
+            {
+                changedFiles: [
+                    { filename: 'src/user.ts', patch: PATCH },
+                    { filename: RENAMED, status: 'renamed' },
+                ],
+            },
+        );
+
+        expect(result.validSuggestionsByPR).toHaveLength(1);
+        expect(result.validSuggestionsByPR[0]).toMatchObject({
+            label: 'custom_agent',
+            customAgent,
+        });
+    });
+});
+
+/**
+ * QA M19 on #2671: a model wrote a range backwards (30-19) on a file whose
+ * hunk covers 19-30. The overlap was measured with the ends as given, found
+ * none, and the finding was dropped as out of diff before the providers'
+ * own normalization could swap the ends.
+ */
+describe('a reversed line range on a file with hunks', () => {
+    // One hunk covering lines 19-30 of the new file.
+    const WIDE_PATCH = [
+        '@@ -19,11 +19,12 @@',
+        ...Array.from({ length: 11 }, (_, i) => ` line ${19 + i}`),
+        '+line 30',
+    ].join('\n');
+
+    it('is snapped to the hunk instead of being dropped', () => {
+        expect(
+            snapLinesToDiff(
+                { relevantLinesStart: 30, relevantLinesEnd: 19 },
+                [[19, 30]],
+            ),
+        ).toMatchObject({ relevantLinesStart: 19, relevantLinesEnd: 30 });
+    });
+
+    it.each([
+        ['a model finding', { label: 'bug' }],
+        [
+            'a Kody Rule finding',
+            { label: 'kody_rules', brokenKodyRulesIds: [DIFF_ONLY_RULE] },
+        ],
+    ])('stays inline, ascending, for %s', async (_, over) => {
+        const result = await run(
+            [
+                {
+                    relevantFile: 'src/user.ts',
+                    relevantLinesStart: 30,
+                    relevantLinesEnd: 19,
+                    severity: 'high',
+                    oneSentenceSummary: 'the session id leaks',
+                    suggestionContent: 'the session id leaks into every event',
+                    improvedCode: '',
+                    ...over,
+                },
+            ],
+            { changedFiles: [{ filename: 'src/user.ts', patch: WIDE_PATCH }] },
+        );
+
+        expect(
+            (result.discardedSuggestions ?? []).map(
+                (s: any) => s.priorityStatus,
+            ),
+        ).toEqual([]);
+        expect(inlineSuggestionsOf(result)).toHaveLength(1);
+        expect(inlineSuggestionsOf(result)[0]).toMatchObject({
+            relevantLinesStart: 19,
+            relevantLinesEnd: 30,
+        });
     });
 });

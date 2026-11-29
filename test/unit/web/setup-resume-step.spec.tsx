@@ -1,13 +1,20 @@
 /** @jest-environment jsdom */
+import { render, waitFor } from '@testing-library/react';
+
 const mockRedirect = jest.fn((href: string) => {
     throw new Error(`redirect:${href}`);
 });
 const mockCookies: Record<string, string> = {};
+const mockReplace = jest.fn();
+const mockRemoveQueries = jest.fn();
+const mockSearchParams = new URLSearchParams();
 let mockTeamId = 'new-team';
 
 const mockNavigation = {
     redirect: (href: string) => mockRedirect(href),
     usePathname: () => '/setup',
+    useRouter: () => ({ replace: mockReplace }),
+    useSearchParams: () => mockSearchParams,
 };
 jest.mock('next/navigation', () => mockNavigation);
 // Local installs can carry separate Next copies at the root and in apps/web.
@@ -19,10 +26,32 @@ jest.doMock(
 );
 jest.mock('cookies-next/client', () => ({
     getCookie: (name: string) => mockCookies[name],
+    getCookies: () => ({ ...mockCookies }),
     setCookie: (name: string, value: string) => {
         mockCookies[name] = value;
     },
+    deleteCookie: (name: string) => {
+        delete mockCookies[name];
+    },
 }));
+jest.mock('next-auth/react', () => ({
+    signOut: async () => ({ url: '/sign-in' }),
+}));
+jest.mock('@hooks/use-invalidate-queries', () => ({
+    useReactQueryInvalidateQueries: () => ({
+        removeQueries: mockRemoveQueries,
+    }),
+}));
+jest.mock('src/app/(app)/issues/_constants', () => ({
+    deleteFiltersInLocalStorage: jest.fn(),
+}));
+jest.mock('@components/ui/page', () => ({
+    Page: { Root: ({ children }: React.PropsWithChildren) => children },
+}));
+jest.mock('@components/ui/heading', () => ({
+    Heading: ({ children }: React.PropsWithChildren) => children,
+}));
+jest.mock('@components/ui/spinner', () => ({ Spinner: () => null }));
 jest.mock('src/core/providers/auth.provider', () => ({
     useAuth: () => ({ userId: 'user-1' }),
 }));
@@ -31,6 +60,8 @@ jest.mock('src/core/providers/selected-team-context', () => ({
 }));
 
 const Setup = require('../../../apps/web/src/app/(setup)/setup/page').default;
+const SignOut =
+    require('../../../apps/web/src/app/(auth)/sign-out/page').default;
 const {
     getSetupCookieName,
 } = require('../../../apps/web/src/app/(setup)/setup/_components/setup-step-tracker');
@@ -54,4 +85,33 @@ it("resumes the selected team's own setup progress", () => {
     mockTeamId = 'new-team';
 
     expect(() => Setup()).toThrow('redirect:/setup/choosing-repositories');
+});
+
+it("clears the signed-out user's setup progress even without a selected team", async () => {
+    const selected = getSetupCookieName('user-1', 'new-team');
+    const otherTeam = getSetupCookieName('user-1', 'other-team');
+    const otherUser = getSetupCookieName('user-2', 'new-team');
+    mockCookies['setup-last-step-user-1'] = '/setup/choose-workspace';
+    mockCookies[selected] = '/setup/choosing-repositories';
+    mockCookies[otherTeam] = '/setup/choosing-a-pull-request';
+    mockCookies[otherUser] = '/setup/choosing-repositories';
+    const originalFetch = globalThis.fetch;
+    const session = jest.fn().mockResolvedValue({
+        json: async () => ({ user: { userId: 'user-1' } }),
+    });
+    globalThis.fetch = session;
+
+    try {
+        render(<SignOut />);
+
+        await waitFor(() =>
+            expect(mockReplace).toHaveBeenCalledWith('/sign-in'),
+        );
+        expect(mockCookies[selected]).toBeUndefined();
+        expect(mockCookies['setup-last-step-user-1']).toBeUndefined();
+        expect(mockCookies[otherTeam]).toBeUndefined();
+        expect(mockCookies[otherUser]).toBe('/setup/choosing-repositories');
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
 });

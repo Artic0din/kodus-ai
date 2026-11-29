@@ -18,7 +18,6 @@ import {
 import {
     PROMPT_BUDGET_RATIO,
     assertContextWindowFitsOverhead,
-    estimateNonDiffOverheadTokens,
     estimatePromptTokens,
     applyLargePrAggressiveFilter,
     chunkFilesByTokenBudget,
@@ -30,6 +29,7 @@ import {
     type PromptAgentMeta,
 } from '@libs/code-review/infrastructure/agents/prompts/prompt-builder';
 import { resolveContextWindowWithSource } from '@libs/llm/model-context-window';
+import { cappedByFallback } from '@libs/llm/slot-window';
 import {
     buildPathMismatchWarning,
     buildVerifyUnavailableWarning,
@@ -37,6 +37,10 @@ import {
 } from '@libs/code-review/infrastructure/agents/engine/review-warnings';
 import { resolveAdaptiveProfile } from '@libs/code-review/infrastructure/agents/engine/adaptive-fit';
 import { runAgentLoopViaCore } from '@libs/code-review/infrastructure/agents/core/core-agent-loop.adapter';
+import { buildFinderToolRegistry } from '@libs/code-review/infrastructure/agents/adapters/finder-tools.adapter';
+import { submitResultTool } from '@libs/code-review/infrastructure/agents/core/finder.agent';
+import { estimateOverheadTokens } from '@libs/agent-harness/infrastructure/compression/token-estimator';
+import { estimateTextTokens } from '@libs/llm/token-estimate';
 import {
     type AgentLoopSecrets,
     type ReviewAgentIdentity,
@@ -58,6 +62,12 @@ import {
 } from '@libs/code-review/infrastructure/agents/collaborators/model-factory';
 import { LLM_TASK, type NormalizedModel } from '@libs/llm/byok-config';
 import { providerErrorFromResult } from '@libs/code-review/infrastructure/agents/collaborators/provider-error';
+import {
+    SPECIALISTS_CATEGORY,
+    finishedSpecialists,
+    keptByLensTotal,
+    runningSpecialists,
+} from '@libs/code-review/infrastructure/agents/collaborators/specialist-agents';
 import { runAgentWithTrace } from '@libs/code-review/infrastructure/agents/collaborators/review-observability';
 import { runChunkedReview } from '@libs/code-review/infrastructure/agents/collaborators/batch-runner';
 import { AgentProgressReporter } from '@libs/code-review/infrastructure/agents/collaborators/agent-progress-reporter';
@@ -315,6 +325,18 @@ export abstract class BaseCodeReviewAgentProvider {
             agentReplicaIndex: input.agentReplicaIndex,
             agentReplicaTotal: input.agentReplicaTotal,
         });
+        // Heavy mode's lenses report as one "Specialist Agents" entry: once
+        // when they start, once when the agent finishes.
+        const specialistsProgress = new AgentProgressReporter(
+            input.onAgentProgress,
+            {
+                agentName: identity.name,
+                agentCategory: SPECIALISTS_CATEGORY,
+                agentReplicaIndex: input.agentReplicaIndex,
+                agentReplicaTotal: input.agentReplicaTotal,
+            },
+        );
+        let specialistsStarted = false;
 
         this.agentLogger.debug({
             message: `[AGENT] Starting ${identity.name} for PR#${input.prNumber}`,
@@ -354,15 +376,24 @@ export abstract class BaseCodeReviewAgentProvider {
         // Looked up by the bare model id: the `provider:model` label misses the
         // mirror's exact and normalized keys.
         const windowModelId = mainModel.modelId ?? modelName;
-        const { tokens: contextWindow, source: contextWindowSource } =
-            resolveContextWindowWithSource({
-                byokMaxInputTokens: mainModel.maxInputTokens,
-                modelName: windowModelId,
-            });
+        const primaryWindow = resolveContextWindowWithSource({
+            byokMaxInputTokens: mainModel.maxInputTokens,
+            modelName: windowModelId,
+        });
+        // LLM.run re-sends a failed call to the fallback: the review and its
+        // verify must fit the smaller window too (#2233).
+        const contextWindow = cappedByFallback(
+            primaryWindow.tokens,
+            byokConfig,
+        );
+        const contextWindowSource =
+            contextWindow < primaryWindow.tokens
+                ? ('fallback' as const)
+                : primaryWindow.source;
         // The window is otherwise invisible: a model the mirror does not know
         // gets the 128k default with no error, and the review plans against it.
         this.agentLogger.log({
-            message: `[AGENT] ${identity.name} context window: ${contextWindow} tokens for ${modelName}`,
+            message: `[AGENT] ${identity.name} context window: ${contextWindow} tokens for ${modelName}${contextWindowSource === 'fallback' ? " (its fallback's, the smaller)" : ''}`,
             context: identity.name,
             metadata: {
                 organizationId: input.organizationAndTeamData?.organizationId,
@@ -409,8 +440,12 @@ export abstract class BaseCodeReviewAgentProvider {
         // would run to AGENT_TIMEOUT_MS (30 min) while the LLM 400s on
         // every retry — see runAgentLoop. Surfaces as CONTEXT_OVERFLOW
         // via classifyLLMError → friendlyMessage on lastReviewError.
+        const toolSchemaTokens = this.measureToolSchemaTokens(input);
+        const fixedPromptTokens = (current: ReviewAgentInput) =>
+            this.measureFixedPromptTokens(current, toolSchemaTokens);
         assertContextWindowFitsOverhead({
-            input,
+            overheadTokens: fixedPromptTokens(input),
+            adaptiveProfile,
             contextWindow,
             modelName,
         });
@@ -460,7 +495,10 @@ export abstract class BaseCodeReviewAgentProvider {
             }
         }
 
-        let estimatedPromptTokens = estimatePromptTokens(input);
+        let estimatedPromptTokens = estimatePromptTokens(
+            input.changedFiles,
+            fixedPromptTokens(input),
+        );
 
         // Large-PR aggressive filter + priority tiering: when the estimated
         // prompt already exceeds the single-batch budget AND we're not in
@@ -495,7 +533,10 @@ export abstract class BaseCodeReviewAgentProvider {
 
             if (filteredFiles.length < filesBefore) {
                 input = { ...input, changedFiles: filteredFiles };
-                const filteredTokens = estimatePromptTokens(input);
+                const filteredTokens = estimatePromptTokens(
+                    input.changedFiles,
+                    fixedPromptTokens(input),
+                );
 
                 this.agentLogger.log({
                     message: `[AGENT] ${identity.name} large-PR aggressive filter dropped ${filesBefore - filteredFiles.length} low-signal files (tests/md/css): ${estimatedPromptTokens} → ${filteredTokens} prompt tokens`,
@@ -508,6 +549,7 @@ export abstract class BaseCodeReviewAgentProvider {
                         reviewMode: input.reviewMode,
                     },
                 });
+                estimatedPromptTokens = filteredTokens;
 
                 if (adaptiveProfile.lowSignalFilterUnconditional) {
                     emitWarning(
@@ -535,16 +577,13 @@ export abstract class BaseCodeReviewAgentProvider {
                 input.callGraphJson,
             );
             fileTiers = assignFileTiers(scores);
-            // Adaptive fit (`minimal`): force every file to `optional`
-            // so the user prompt renders hunk-headers only (cutting
-            // ~80–90% of diff chars). The agent must readFile each hunk
-            // it cares about — slower per-finding but the only way to
-            // squeeze a multi-file PR into an 8K–16K window.
+            // Adaptive fit (`minimal`): every file is `optional` for the
+            // coverage gate. The prompt still sends full diffs; sending
+            // optional files as hunk headers is #2652.
             if (adaptiveProfile.allOptional) {
                 for (const filename of fileTiers.keys()) {
                     fileTiers.set(filename, 'optional');
                 }
-                emitWarning('HUNK_HEADERS_ONLY');
             }
 
             let criticalCount = 0;
@@ -575,13 +614,10 @@ export abstract class BaseCodeReviewAgentProvider {
                     reviewMode: input.reviewMode,
                 },
             });
-            // Stash so buildUserPrompt and formatDiffs can render tiered
-            // output without recomputing scores.
+            // Feeds the coverage list and the completion gate. Diffs are
+            // sent whole whatever the tier (#2652), so the estimate above
+            // must not discount optional files.
             input = { ...input, fileTiers };
-            // Re-estimate prompt tokens now that optional files will be
-            // rendered as hunk headers only — this often brings a large
-            // PR back under the single-batch budget.
-            estimatedPromptTokens = estimatePromptTokens(input);
         }
 
         if (
@@ -598,7 +634,7 @@ export abstract class BaseCodeReviewAgentProvider {
             // review. Aligning this with estimatePromptTokens (which uses
             // the same helper for the split decision) keeps the two ends
             // from drifting.
-            const overheadTokens = estimateNonDiffOverheadTokens(input);
+            const overheadTokens = fixedPromptTokens(input);
             const chunkDiffBudget = Math.max(
                 promptBudget - overheadTokens,
                 Math.floor(contextWindow * 0.3),
@@ -658,8 +694,8 @@ export abstract class BaseCodeReviewAgentProvider {
                     startTime,
                     diffBudget: chunkDiffBudget,
                     // Parent-level warnings emitted before the chunk split
-                    // (PROMPT_COMPACTED, DIFF_TRUNCATED, LOW_SIGNAL_FILES_DROPPED,
-                    // HUNK_HEADERS_ONLY) — forward so they're preserved in the
+                    // (PROMPT_COMPACTED, DIFF_TRUNCATED, LOW_SIGNAL_FILES_DROPPED)
+                    // — forward so they're preserved in the
                     // final aggregate. Each per-batch execute() resolves the
                     // profile again and may emit additional dedup-able copies;
                     // dedupReviewWarnings in the orchestrator folds them.
@@ -807,6 +843,16 @@ export abstract class BaseCodeReviewAgentProvider {
                     // Heavy mode (`--heavy`) — forwarded explicitly: loopParams is
                     // built field-by-field, so without this line the lenses never run.
                     heavy: this.runsHeavyLenses() && input.heavy,
+                    onHeavyLensesStarted: (labels: string[]) => {
+                        specialistsStarted = true;
+                        specialistsProgress.send({
+                            status: 'started',
+                            specialists: runningSpecialists(
+                                labels,
+                                input.batchIndex,
+                            ),
+                        });
+                    },
                     // A chunked review runs the lenses per batch: tell them so.
                     ...(this.runsHeavyLenses() &&
                         input.heavy &&
@@ -969,9 +1015,30 @@ export abstract class BaseCodeReviewAgentProvider {
                         ? 'max-steps'
                         : 'stop';
 
+            // Each agent counts its own findings: the lenses' leave the
+            // generalist's count and go on the Specialist Agents entry.
+            const lensKept = keptByLensTotal(mapped.keptByLens);
+            if (agentResult.heavyLensOutcomes?.length) {
+                const specialists = finishedSpecialists(
+                    agentResult.heavyLensOutcomes,
+                    mapped.keptByLens,
+                    input.batchIndex,
+                    typeof byokConfig?.provider === 'string'
+                        ? byokConfig.provider
+                        : undefined,
+                );
+                specialistsProgress.send({
+                    status: specialists.every((e) => e.status !== 'success')
+                        ? 'error'
+                        : 'completed',
+                    findings: lensKept,
+                    specialists,
+                });
+            }
+
             progress.send({
                 status: hitHardLimit ? 'error' : 'completed',
-                findings: suggestions.length,
+                findings: mapped.ownSuggestions.length,
                 durationMs,
                 totalTokens: agentResult.usage.totalTokens,
                 step: agentResult.steps,
@@ -980,14 +1047,16 @@ export abstract class BaseCodeReviewAgentProvider {
                 coverage: agentResult.coverage,
                 verification: agentResult.verification,
                 anomalies: agentResult.anomalies,
-                suggestionsPreview: suggestions.slice(0, 10).map((s) => ({
-                    relevantFile: s.relevantFile,
-                    relevantLinesStart: s.relevantLinesStart,
-                    relevantLinesEnd: s.relevantLinesEnd,
-                    oneSentenceSummary: s.oneSentenceSummary,
-                    label: s.label,
-                    severity: s.severity,
-                })),
+                suggestionsPreview: mapped.ownSuggestions
+                    .slice(0, 10)
+                    .map((s) => ({
+                        relevantFile: s.relevantFile,
+                        relevantLinesStart: s.relevantLinesStart,
+                        relevantLinesEnd: s.relevantLinesEnd,
+                        oneSentenceSummary: s.oneSentenceSummary,
+                        label: s.label,
+                        severity: s.severity,
+                    })),
                 toolCalls: agentResult.toolCalls.map((tc) => ({
                     tool: tc.toolName || tc.tool,
                     args: JSON.stringify(tc.args).substring(0, 100),
@@ -1043,6 +1112,7 @@ export abstract class BaseCodeReviewAgentProvider {
                 agentReplicaTotal: input.agentReplicaTotal,
                 turnsUsed: agentResult.steps,
                 durationMs,
+                ...(lensKept > 0 && { specialistFindings: lensKept }),
                 // Merge agent-loop-emitted warnings (currently none — the
                 // loop's warnings: [] is the PR1 placeholder) with the
                 // strategy warnings emitted in this provider above.
@@ -1073,6 +1143,14 @@ export abstract class BaseCodeReviewAgentProvider {
                 );
             if (error instanceof Error) {
                 attachClassification(error, classification);
+            }
+
+            // The generalist failing stops its lenses (runFinderWithVerify).
+            if (specialistsStarted) {
+                specialistsProgress.send({
+                    status: 'error',
+                    specialistsStoppedByGeneralist: true,
+                });
             }
 
             progress.send({
@@ -1154,6 +1232,58 @@ export abstract class BaseCodeReviewAgentProvider {
             conventionGuides: this.getConventionGuides(input),
             knowledgeSection: renderKnowledgeSection(input.knowledge),
         };
+    }
+
+    /**
+     * Tokens of the finder's tool schemas, as the loop counts them for its
+     * compressor. The agent's own tools (custom agents, knowledge) are built
+     * later and are not counted here.
+     */
+    private measureToolSchemaTokens(input: ReviewAgentInput): number {
+        const { registry } = buildFinderToolRegistry({
+            remoteCommands: input.remoteCommands,
+            gitHubToken: input.gitHubToken,
+            repositoryFullName: input.repositoryFullName,
+            documentationSearchService: this.documentationSearchService,
+            callGraph: input.callGraph,
+            linkedRepoAccess: input.linkedRepoAccess,
+            referenceRepositories: knowledgeRepositories(
+                input.knowledge,
+                input.knowledgeReader,
+            ),
+        });
+        return estimateOverheadTokens(undefined, [
+            ...registry.list(),
+            submitResultTool,
+        ]);
+    }
+
+    /**
+     * Everything the first call sends besides the diffs: system prompt,
+     * user prompt with every diff emptied, and the tool schemas. Rendered by
+     * the same builders as the real prompt, so it follows the profile and
+     * whatever the prompt carries. The callGraph is counted on its own: the
+     * same string every pass, so a large one is tokenized once.
+     */
+    private measureFixedPromptTokens(
+        input: ReviewAgentInput,
+        toolSchemaTokens: number,
+    ): number {
+        const withoutDiffs: ReviewAgentInput = {
+            ...input,
+            callGraph: undefined,
+            changedFiles: input.changedFiles.map((f) => ({
+                ...f,
+                patch: '',
+                patchWithLinesStr: '',
+            })),
+        };
+        return (
+            estimateTextTokens(this.buildSystemPrompt(input)) +
+            estimateTextTokens(this.buildUserPrompt(withoutDiffs)) +
+            estimateTextTokens(input.callGraph ?? '') +
+            toolSchemaTokens
+        );
     }
 
     private buildSystemPrompt(input: ReviewAgentInput): string {

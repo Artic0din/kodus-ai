@@ -1,5 +1,7 @@
+import pLimit from 'p-limit';
 import { Injectable, Optional } from '@nestjs/common';
 import { LLM } from '@libs/llm/llm';
+import { timeSync } from '@libs/core/infrastructure/activity/time-sync';
 import { LLM_ENVELOPE_TAG } from '@libs/llm/log-tags';
 import { PermissionValidationService } from '@libs/ee/shared/services/permissionValidation.service';
 import { ObservabilityService } from '@libs/core/log/observability.service';
@@ -36,6 +38,10 @@ import { ExternalReferenceLoaderService } from '@libs/kodyRules/infrastructure/a
 import { buildDetectorCandidates } from '@libs/code-review/infrastructure/agents/collaborators/kody-rules-detector.compiler';
 import { reviewUnitKey } from '@libs/common/utils/kody-rules/review-unit';
 import { checkClaims } from '@libs/code-review/infrastructure/agents/collaborators/claim-checker';
+import {
+    kodyRuleEvidenceVerifier,
+    ruleForCandidate,
+} from '@libs/code-review/infrastructure/agents/collaborators/kody-rule-evidence';
 import { buildRepoLookup } from '@libs/code-review/infrastructure/agents/collaborators/repo-lookup';
 import {
     needOf,
@@ -144,7 +150,13 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
             };
         }
 
-        const formatted = this.formatKodyRules(rules, input.changedFiles);
+        // Synchronous over every rule and changed file: a PR with hundreds of
+        // rules held workers 3-7 s around here without a label (Nov 2026).
+        const formatted = timeSync(
+            'kody-rules format rules',
+            () => this.formatKodyRules(rules, input.changedFiles),
+            () => kodyRulesInputSize(rules, input.changedFiles),
+        );
 
         if (!formatted) {
             return {
@@ -187,9 +199,10 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
 
         // T0 — run compiled detectors in code. Pure code, no LLM: this is still
         // the cheap part, it just yields candidates instead of comments.
-        const detectorHits = buildDetectorCandidates(
-            mechanicalRules,
-            input.changedFiles,
+        const detectorHits = timeSync(
+            'kody-rules detectors',
+            () => buildDetectorCandidates(mechanicalRules, input.changedFiles),
+            () => kodyRulesInputSize(mechanicalRules, input.changedFiles),
         );
         // Read through `reviewUnitKey`: the atoms of one decomposed rule share
         // the parent uuid, so a uuid-keyed read counts (and judges) a sibling's
@@ -292,7 +305,17 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
             // See runStructuredReviewCall for the model policy. runAiSdkLLMInSpan
             // (inside the helper) emits the `tu`-stamped LLM-usage span so the
             // sharded path's tokens still reach the user-facing token analytics.
-            const runJudge: RunJudge = async ({ system, user, filename }) => {
+            const verifyEvidence = kodyRuleEvidenceVerifier(
+                input,
+                byokConfig ?? undefined,
+                lookup.available && !!input.remoteCommands,
+            );
+            const scheduleEvidence = pLimit(4); // shared across all shards of this review
+            let evidenceChecks = 0;
+            let evidenceFailures = 0;
+            let evidenceSkipped = 0;
+            const runJudge: RunJudge = async (shard) => {
+                const { system, user, filename, cachePrefix } = shard;
                 // The validate step recovers or rejects an off-shape reply but
                 // has no org or PR; this call logs what it did, with them.
                 const reshapes: ShardReplyReshape[] = [];
@@ -303,8 +326,9 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                         // re-derive `required` from the zod input side and
                         // reintroduce the OpenAI-strict 400. See the
                         // shardViolationsWireSchema doc.
-                        schema: buildShardViolationsWireSchema((e) =>
-                            reshapes.push(e),
+                        schema: buildShardViolationsWireSchema(
+                            (e) => reshapes.push(e),
+                            shard.verifyRepositoryFacts,
                         ),
                         // The shard model (managed kimi-k2.7) answers a bare `[]` for
                         // "no violations" or `[{…}]` when it found some, instead of the
@@ -318,6 +342,11 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                         system,
                         user,
                         runName: 'kodus-rules-review-agent.shard',
+                        // Shards with the same rules open with the same head;
+                        // marking it lets the provider serve it from cache.
+                        ...(cachePrefix
+                            ? { promptCache: { userPrefix: cachePrefix } }
+                            : {}),
                         organizationId:
                             input.organizationAndTeamData?.organizationId,
                         attrs: {
@@ -326,8 +355,74 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                             ...(filename ? { file: filename } : {}),
                         },
                     });
-                    return ((parsed as any)?.violations ??
-                        []) as RawShardViolation[];
+                    const candidates = parsed?.violations ?? [];
+                    const evidenceDeadline = Date.now() + 180_000;
+                    const evaluated = await Promise.all(
+                        candidates.map(async (candidate: RawShardViolation) => {
+                            const rule = ruleForCandidate(candidate, shard);
+                            if (
+                                filename !== null &&
+                                !candidate.needsRepositoryEvidence &&
+                                (!rule ||
+                                    rule.detector ||
+                                    !lookup.available ||
+                                    !input.remoteCommands)
+                            ) {
+                                return candidate;
+                            }
+                            return scheduleEvidence(async () => {
+                                const metadata = {
+                                    ...input.organizationAndTeamData,
+                                    prNumber: input.prNumber,
+                                    filename,
+                                    line: candidate.relevantLinesStart,
+                                    ruleId: rule?.uuid,
+                                    shardRuleId: candidate.ruleId,
+                                };
+                                let reason: string;
+                                if (Date.now() >= evidenceDeadline) {
+                                    evidenceSkipped++;
+                                    reason = 'evidence_deadline';
+                                } else {
+                                    evidenceChecks++;
+                                    try {
+                                        reason = await verifyEvidence(
+                                            candidate,
+                                            shard,
+                                            evidenceDeadline,
+                                        );
+                                        if (reason === 'verified')
+                                            return {
+                                                ...candidate,
+                                                evidenceVerified: true,
+                                            };
+                                        if (reason === 'sandbox_unavailable')
+                                            evidenceFailures++;
+                                    } catch (error) {
+                                        evidenceFailures++;
+                                        reason = 'evidence_error';
+                                        this.shardLogger.warn({
+                                            message:
+                                                'Kody Rule evidence check failed',
+                                            context: this.getIdentity().name,
+                                            error,
+                                            metadata,
+                                        });
+                                    }
+                                }
+                                this.shardLogger.log({
+                                    message:
+                                        'Kody Rule candidate withheld without verified evidence',
+                                    context: this.getIdentity().name,
+                                    metadata: { ...metadata, reason },
+                                });
+                                return null;
+                            });
+                        }),
+                    );
+                    return evaluated.filter(
+                        (entry): entry is RawShardViolation => entry !== null,
+                    );
                 } finally {
                     if (reshapes.length > 0) {
                         this.shardLogger.warn({
@@ -643,6 +738,8 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
                 () =>
                     judgeKodyRulesSharded({
                         changedFiles: input.changedFiles,
+                        incrementalDiff: input.incrementalDiff,
+                        prFilePaths: input.prFilePaths,
                         rules: rulesForJudge,
                         runJudge,
                         prTitle: input.prTitle,
@@ -665,8 +762,48 @@ export class KodyRulesAgentProvider extends BaseCodeReviewAgentProvider {
             judgeViolations = result.violations;
             shardsRun = result.shardsRun;
             shardsErrored = result.shardsErrored;
+            if (result.providerRefusal) {
+                this.shardLogger.warn({
+                    message: `[kody-rules] the model provider refused PR#${input.prNumber} (${result.providerRefusal}); the remaining shards were skipped instead of called`,
+                    context: this.getIdentity().name,
+                    metadata: {
+                        organizationAndTeamData: input.organizationAndTeamData,
+                        prNumber: input.prNumber,
+                        category: result.providerRefusal,
+                        shardsRun: result.shardsRun,
+                        shardsErrored: result.shardsErrored,
+                    },
+                });
+            }
+            if (evidenceSkipped) {
+                contextWarnings.push({
+                    kind: 'KODY_RULES_PARTIAL',
+                    reason: 'evidence_deadline',
+                    contextWindowTokens: 0,
+                    modelName: main.modelName,
+                    agentName: this.getIdentity().name,
+                    detail: `${evidenceSkipped} Kody Rules candidate(s) were not checked because the evidence time budget expired`,
+                });
+            }
+            if (evidenceFailures) {
+                contextWarnings.push(
+                    buildKodyRulesPartialWarning({
+                        failed: evidenceFailures,
+                        total: evidenceChecks,
+                        modelName: main.modelName,
+                        agentName: this.getIdentity().name,
+                    }),
+                );
+            }
 
-            const { referenceStats } = result;
+            const { referenceStats, promptCacheStats } = result;
+            if (promptCacheStats?.fileShards > 0) {
+                this.shardLogger.log?.({
+                    message: `[kody-rules-shard] prompt cache: ${promptCacheStats.fileShards} file shard(s) in ${promptCacheStats.groups} head group(s), ${promptCacheStats.sharedGroups} shared; ${promptCacheStats.siblingsAfterLeader} of ${promptCacheStats.siblings} sibling(s) ran after their group's first shard`,
+                    context: this.getIdentity().name,
+                    metadata: { ...logMetadata, ...promptCacheStats },
+                });
+            }
             if (referenceStats?.shards > 0) {
                 this.shardLogger.log?.({
                     message: `[kody-rules-shard] printed ${referenceStats.entries} reference file(s) across ${referenceStats.shards} shard(s); per-rule inlining would have printed ${referenceStats.perUnitCopies}`,
@@ -1223,4 +1360,14 @@ If no violations found, respond with \`{"reasoning": "Checked all rules, no viol
     private matchesPathPattern(filePath: string, pattern: string): boolean {
         return fileMatchesRulePath(filePath, pattern);
     }
+}
+
+/** Input sizes for a slow-sync log: what the synchronous rule passes walk. */
+function kodyRulesInputSize(
+    rules: readonly unknown[],
+    files: ReadonlyArray<{ patch?: string | null }> | undefined,
+): Record<string, number> {
+    let patchChars = 0;
+    for (const file of files ?? []) patchChars += file?.patch?.length ?? 0;
+    return { rules: rules.length, files: files?.length ?? 0, patchChars };
 }

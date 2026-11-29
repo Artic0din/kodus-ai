@@ -1,4 +1,6 @@
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
+import { assertGitServerUrlAllowed } from './git-server-url.guard';
+import { integrationRequestGuard } from '@libs/llm/gateway-address-guard';
 import { forgejoConfigsForWebhook } from '@libs/common/utils/webhooks/webhook-source-host';
 import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -6,7 +8,12 @@ import { v4 as uuidv4 } from 'uuid';
 import { isAxiosError } from 'axios';
 import pLimit from 'p-limit';
 
+import {
+    is429Error,
+    isTransientFetchError,
+} from '@libs/core/infrastructure/http/rate-limit-retry';
 import { createLogger } from '@libs/core/log/logger';
+import { splitUnifiedDiff } from '@libs/common/utils/split-unified-diff';
 import { fitPRDescription } from '@libs/code-review/utils/fit-pr-description';
 import { hasKodyMarker } from '@libs/common/utils/codeManagement/codeCommentMarkers';
 import { getCodeReviewBadge } from '@libs/common/utils/codeManagement/codeReviewBadge';
@@ -147,6 +154,7 @@ import {
     repoGetPullRequestCommits,
     repoGetPullRequestFiles,
     repoGetPullReviewComments,
+    repoGetRepoPermissions,
     repoListHooks,
     repoListPullRequests,
     repoListPullReviews,
@@ -166,17 +174,46 @@ import {
     WebhookSetupResult,
 } from './webhook-setup/webhook-setup';
 import { recordWebhookSetupOutcome } from './webhook-setup/webhook-setup-failures.service';
+import {
+    logIntegrationLinkFailure,
+    toIntegrationLinkError,
+} from './integration-link-error';
 
 /**
  * The Forgejo client returns failures instead of throwing. Turns one into an
  * error carrying the HTTP status and headers, so it can be classified.
+ *
+ * A request that got no answer (connection dropped, reset, refused) comes
+ * back as the axios error itself, with `error: {}` and no `response`. Its
+ * `code` and message are what tell a transport failure, so they are kept;
+ * its `config` holds the token, so it is not passed on.
  */
 function throwIfForgejoFailed(result: {
     error?: unknown;
     response?: { status?: number; headers?: unknown };
+    code?: unknown;
+    message?: unknown;
 }): void {
-    if (!result?.error) {
+    // `error` is the response body, and a proxy's 429 or 502 often has none
+    // (`error === ""`): the status, or the result being the axios error
+    // itself, is what says the request failed.
+    const failed =
+        result instanceof Error ||
+        (result?.response?.status ?? 0) >= 400 ||
+        !!result?.error;
+    if (!failed) {
         return;
+    }
+
+    if (!result.response) {
+        throw Object.assign(
+            new Error(
+                typeof result.message === 'string'
+                    ? result.message
+                    : 'Forgejo request got no response',
+            ),
+            typeof result.code === 'string' ? { code: result.code } : {},
+        );
     }
 
     const status = result.response?.status;
@@ -199,11 +236,16 @@ function throwIfForgejoFailed(result: {
         (typeof result.error === 'string' ? result.error : undefined);
 
     throw Object.assign(
-        new Error(detail ?? `Forgejo request failed with status ${status}`),
+        // An empty body gives an empty detail: the status says more.
+        new Error(detail || `Forgejo request failed with status ${status}`),
         { status, response: { status, headers } },
     );
 }
 
+function isForgejoServerError(error: unknown): boolean {
+    const status = (error as { status?: unknown } | null)?.status;
+    return typeof status === 'number' && status >= 500;
+}
 
 const FORGEJO_REACTIONS_CONCURRENCY = 5;
 
@@ -241,6 +283,12 @@ export class ForgejoService implements Omit<
             headers: {
                 Authorization: `token ${token}`,
             },
+            // The host is the org's: the socket judges what it resolves to,
+            // and every redirect hop is judged again (gateway-address-guard.ts).
+            ...integrationRequestGuard(
+                `${authDetail.host}/api/v1`,
+                'Git server',
+            ),
         });
     }
 
@@ -278,10 +326,17 @@ export class ForgejoService implements Omit<
             updated_at?: string;
             user?: ForgejoUser;
             resolver?: ForgejoUser | null;
+            path?: string;
+            position?: number;
+            original_position?: number;
         },
     ): PullRequestReviewComment {
         return {
             id: comment.id,
+            // File and line group a conversation: Forgejo has no reply link.
+            path: comment.path,
+            position: comment.position,
+            originalPosition: comment.original_position,
             // The comment id, not the review's: Forgejo reviews are not
             // comment threads, and the only behavioural reader of this field -
             // the reactions lookup - needs the per-comment identity, which the
@@ -1045,43 +1100,14 @@ export class ForgejoService implements Omit<
      * Returns a map of filename -> patch content.
      */
     private parseUnifiedDiff(diffContent: string): Map<string, string> {
-        const patchMap = new Map<string, string>();
-
-        if (!diffContent) {
-            return patchMap;
-        }
-
-        // Split by file diff headers (diff --git a/... b/...)
-        const fileDiffs = diffContent.split(/(?=^diff --git )/m);
-
-        for (const fileDiff of fileDiffs) {
-            if (!fileDiff.trim()) continue;
-
-            // Extract filename from the diff header
-            // Format: diff --git a/path/to/file b/path/to/file
-            const headerMatch = fileDiff.match(
-                /^diff --git a\/(.+?) b\/(.+?)$/m,
-            );
-            if (!headerMatch) continue;
-
-            // Use the 'b' path (new filename, handles renames)
-            const filename = headerMatch[2];
-
-            // Find where the actual patch starts (after the header lines)
-            // The patch starts at the first @@ line
-            const patchStartIndex = fileDiff.indexOf('@@');
-            if (patchStartIndex === -1) {
-                // No hunks - might be a binary file or mode change only
-                patchMap.set(filename, '');
-                continue;
-            }
-
-            // Extract just the patch part (from @@ onwards)
-            const patch = fileDiff.substring(patchStartIndex);
-            patchMap.set(filename, patch.trim());
-        }
-
-        return patchMap;
+        // The shared splitter reads the name from the ---/+++ lines first;
+        // the `diff --git` header is ambiguous for a path holding " b/"
+        return new Map(
+            splitUnifiedDiff(diffContent).map((file) => [
+                file.filename,
+                file.patch,
+            ]),
+        );
     }
 
     private transformCommit(commit: ForgejoCommit): Commit {
@@ -1111,10 +1137,17 @@ export class ForgejoService implements Omit<
         try {
             const { token, host, organizationAndTeamData } = params;
 
-            if (!host) throw new Error('Forgejo host URL is required');
-            if (!token) throw new Error('Forgejo access token is required');
+            if (!host) {
+                throw new BadRequestException('Forgejo host URL is required');
+            }
+            if (!token) {
+                throw new BadRequestException(
+                    'Forgejo access token is required',
+                );
+            }
 
             const normalizedHost = host.replace(/\/+$/, '');
+            await assertGitServerUrlAllowed(normalizedHost);
 
             const authDetails: ForgejoAuthDetail = {
                 accessToken: encrypt(token),
@@ -1149,17 +1182,19 @@ export class ForgejoService implements Omit<
                 status: CreateAuthIntegrationStatus.SUCCESS,
             };
         } catch (err) {
-            const errorMessage =
-                err?.response?.data?.message || err?.message || 'Unknown error';
-            this.logger.error({
-                message: 'Error authenticating with Forgejo token',
+            const linkError = toIntegrationLinkError(err, 'Forgejo');
+            logIntegrationLinkFailure(this.logger, {
+                provider: 'Forgejo',
                 context: ForgejoService.name,
-                error: err,
-                metadata: { errorMessage },
+                err,
+                linkError,
+                // Named fields only: params carries the token.
+                metadata: {
+                    organizationAndTeamData: params?.organizationAndTeamData,
+                    host: params?.host,
+                },
             });
-            throw new BadRequestException(
-                `Error authenticating with Forgejo: ${errorMessage}`,
-            );
+            throw linkError;
         }
     }
 
@@ -1336,6 +1371,7 @@ export class ForgejoService implements Omit<
     async findTeamAndOrganizationIdByConfigKey(params: {
         repository: { id?: string | number; name?: string };
         host?: string;
+        repositoryFullName?: string;
     }): Promise<IntegrationConfigEntity | null> {
         try {
             const repositoryId = String(params?.repository?.id ?? '');
@@ -1354,7 +1390,8 @@ export class ForgejoService implements Omit<
                 forgejoConfigsForWebhook(configs, {
                     host: params.host,
                     repositoryId,
-                    repositoryFullName: params.repository.name,
+                    repositoryFullName:
+                        params.repositoryFullName ?? params.repository.name,
                 })[0] ?? null
             );
         } catch (error) {
@@ -1649,6 +1686,61 @@ export class ForgejoService implements Omit<
                 error,
             });
             return null;
+        }
+    }
+
+    /**
+     * Whether one user can push to the repository: write, admin or owner on
+     * it, teams and organization included. Undefined when Forgejo can't say.
+     */
+    async userCanWrite(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name?: string };
+        login?: string;
+    }): Promise<boolean | undefined> {
+        if (!params.login || !params.repository.name) {
+            return undefined;
+        }
+        const authDetail = await this.getAuthDetails(
+            params.organizationAndTeamData,
+        );
+        if (!authDetail) {
+            return undefined;
+        }
+        const repoInfo = this.extractRepoInfo(
+            params.repository.name,
+            'userCanWrite',
+        );
+        if (!repoInfo) {
+            return undefined;
+        }
+        try {
+            const result = await repoGetRepoPermissions({
+                client: this.createForgejoClient(authDetail),
+                path: {
+                    owner: repoInfo.owner,
+                    repo: repoInfo.repo,
+                    collaborator: params.login,
+                },
+            });
+            throwIfForgejoFailed(result);
+            return ['write', 'admin', 'owner'].includes(
+                result.data?.permission ?? '',
+            );
+        } catch (error) {
+            this.logger.warn({
+                message: "Could not read a user's permission on the repository",
+                context: ForgejoService.name,
+                error,
+                metadata: {
+                    organizationId:
+                        params.organizationAndTeamData.organizationId,
+                    teamId: params.organizationAndTeamData.teamId,
+                    repositoryId: params.repository.id,
+                    reason: summarizeProviderError(error),
+                },
+            });
+            return undefined;
         }
     }
 
@@ -2236,6 +2328,13 @@ export class ForgejoService implements Omit<
         repository: { name: string };
         prNumber: number;
     }): Promise<any[] | null> {
+        const logMetadata = {
+            organizationId: params.organizationAndTeamData.organizationId,
+            teamId: params.organizationAndTeamData.teamId,
+            repository: params.repository.name,
+            prNumber: params.prNumber,
+        };
+
         try {
             const authDetail = await this.getAuthDetails(
                 params.organizationAndTeamData,
@@ -2262,6 +2361,9 @@ export class ForgejoService implements Omit<
                         },
                         query: { page, limit },
                     });
+                    // The client answers an HTTP error instead of throwing
+                    // it: read as an empty page, it would end the listing early
+                    throwIfForgejoFailed(result);
                     return result.data ?? [];
                 }),
                 repoDownloadPullDiffOrPatch({
@@ -2272,14 +2374,29 @@ export class ForgejoService implements Omit<
                         index: params.prNumber,
                         diffType: 'diff',
                     },
-                }).catch((error) => {
-                    this.logger.warn({
-                        message: `Failed to fetch diff for PR#${params.prNumber}, continuing without patch data`,
-                        context: ForgejoService.name,
-                        error,
-                    });
-                    return { data: '' };
-                }),
+                })
+                    .then((result) => {
+                        throwIfForgejoFailed(result);
+                        return result;
+                    })
+                    .catch((error) => {
+                        // A rate limit, a network blip or a server error is
+                        // not a PR without patches: let the job retry
+                        if (
+                            is429Error(error) ||
+                            isTransientFetchError(error) ||
+                            isForgejoServerError(error)
+                        ) {
+                            throw error;
+                        }
+                        this.logger.warn({
+                            message: `Failed to fetch diff for PR#${params.prNumber}, continuing without patch data`,
+                            context: ForgejoService.name,
+                            error,
+                            metadata: logMetadata,
+                        });
+                        return { data: '' };
+                    }),
             ]);
 
             const diffContent = (diffResult.data as string) ?? '';
@@ -2308,10 +2425,20 @@ export class ForgejoService implements Omit<
                 previous_filename: f.previous_filename,
             }));
         } catch (error) {
+            // A rate limit, a network blip or a server error is not a
+            // fileless PR: let the job retry
+            if (
+                is429Error(error) ||
+                isTransientFetchError(error) ||
+                isForgejoServerError(error)
+            ) {
+                throw error;
+            }
             this.logger.error({
                 message: 'Error getting files by PR ID',
                 context: ForgejoService.name,
                 error,
+                metadata: logMetadata,
             });
             return null;
         }
@@ -2660,11 +2787,7 @@ export class ForgejoService implements Omit<
         prNumber: number;
         reason: string;
     }): Promise<number> {
-        return this.dismissOwnReviews(
-            params,
-            'REQUEST_CHANGES',
-            params.reason,
-        );
+        return this.dismissOwnReviews(params, 'REQUEST_CHANGES', params.reason);
     }
 
     private async dismissOwnReviews(
@@ -3273,12 +3396,13 @@ export class ForgejoService implements Omit<
             const me = await userGetCurrent({ client });
             if (!me.data?.id) return null;
             const own = reviews.filter(
-                (review) =>
-                    review.user?.id === me.data.id && !review.dismissed,
+                (review) => review.user?.id === me.data.id && !review.dismissed,
             );
             const latestReview = own
                 .filter((review) =>
-                    ['APPROVED', 'REQUEST_CHANGES'].includes(review.state ?? ''),
+                    ['APPROVED', 'REQUEST_CHANGES'].includes(
+                        review.state ?? '',
+                    ),
                 )
                 .at(-1);
             if (!latestReview) {
@@ -4461,7 +4585,9 @@ export class ForgejoService implements Omit<
             );
 
             if (!authDetail) {
-                throw new Error('No Forgejo credential is stored for this team');
+                throw new Error(
+                    'No Forgejo credential is stored for this team',
+                );
             }
 
             client = this.createForgejoClient(authDetail);
@@ -4967,13 +5093,11 @@ export class ForgejoService implements Omit<
                                         organizationId:
                                             params.organizationAndTeamData
                                                 ?.organizationId,
-                                        teamId:
-                                            params.organizationAndTeamData
-                                                ?.teamId,
+                                        teamId: params.organizationAndTeamData
+                                            ?.teamId,
                                         commentId: comment.id,
                                         prNumber: params.pr?.pull_number,
-                                        repository:
-                                            params.pr?.repository?.name,
+                                        repository: params.pr?.repository?.name,
                                     },
                                 });
                                 return null;

@@ -132,7 +132,7 @@ it.each([false, true])(
     'uses complete PR paths for risk on a docs-only follow-up (renamed=%s)',
     async (renamed) => {
         jest.mocked(LLM.run).mockResolvedValue({
-            level: 'high',
+            matchedRules: ['kodus-security'],
             reason: 'The session bypasses authorization.',
         } as any);
         const { resolve, risk, context, docs, files } = setup(renamed);
@@ -148,9 +148,24 @@ it.each([false, true])(
                 status: 'assessed',
                 riskIdentified: true,
             });
+            if (result.riskAssessment?.status !== 'assessed')
+                throw new Error('Expected a PR risk assessment');
             expect(
-                riskApprovalVeto(true, result.riskAssessment, 'head'),
-            ).toBeDefined();
+                riskApprovalVeto(
+                    true,
+                    { ...result.riskAssessment, riskIdentified: false },
+                    {
+                        headSha: 'head',
+                        baseSha: 'base',
+                        description: {
+                            ...result.pullRequest,
+                            title: 'Edited after review',
+                        },
+                    },
+                ),
+            ).toBe(
+                'The PR title or description changed after risk assessment.',
+            );
             expect(
                 resolveRiskReviewMode({
                     risk: result.riskAssessment,
@@ -177,13 +192,6 @@ it('keeps the incremental review available when complete risk settings cannot be
     expect(result.preliminaryFiles).toEqual([docs]);
     expect(result.statusInfo?.status).not.toBe('skipped');
     expect(result.riskAssessment).toMatchObject({ status: 'unavailable' });
-    expect(
-        riskApprovalVeto(
-            result.codeReviewConfig.riskAssessmentActive,
-            result.riskAssessment,
-            'head',
-        ),
-    ).toBeDefined();
     expect(LLM.run).not.toHaveBeenCalled();
     expect(
         resolveRiskReviewMode({

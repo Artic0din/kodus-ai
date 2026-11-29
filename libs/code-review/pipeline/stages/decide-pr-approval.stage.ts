@@ -14,6 +14,7 @@ import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import {
     approvalPathsOf,
     approvalPolicyForPlatform,
+    approvalRiskFromShared,
     approvalPolicyFromConfig,
     evaluateApproval,
     matchesApprovalScope,
@@ -21,6 +22,10 @@ import {
     type ApprovalRiskAssessment,
 } from '@libs/code-review/domain/approval/approval-decision';
 import { assessApprovalRisk } from '@libs/code-review/domain/approval/assess-approval-risk';
+import {
+    riskContextFor,
+    riskRulesFor,
+} from '@libs/code-review/domain/risk/assess-pr-risk';
 import { reviewsOnlyIgnoredFiles } from '@libs/code-review/infrastructure/agents/custom-agents/custom-agent-scope';
 import { riskApprovalVeto } from '@libs/code-review/domain/risk/risk-assessment';
 import {
@@ -34,6 +39,8 @@ import {
     SUMMARY_GENERATION_FAILED_REASON,
 } from '../constants/error-reasons';
 import { approvalPrMetadataKey } from '@libs/code-review/domain/approval/approval-pr-metadata';
+import { normalizeReviewFindingId } from '@libs/code-review/domain/approval/verify-delivered-review-findings';
+import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
 
 @Injectable()
 export class DecidePrApprovalStage extends BasePipelineStage<CodeReviewPipelineContext> {
@@ -84,6 +91,9 @@ export class DecidePrApprovalStage extends BasePipelineStage<CodeReviewPipelineC
             });
         }
         if (usesNamedApprovalPolicies(config)) {
+            // A fallback posts a different suggestion. The replaced finding
+            // still belongs in the review and lacks publication evidence.
+            const lineFindings = context.lineComments ?? [];
             const result = await this.approvalPolicies.evaluate({
                 organizationAndTeamData: context.organizationAndTeamData,
                 repository: context.repository,
@@ -91,7 +101,7 @@ export class DecidePrApprovalStage extends BasePipelineStage<CodeReviewPipelineC
                 config,
                 platformType: context.platformType,
                 reviewClean:
-                    (context.lineComments?.length ?? 0) === 0 &&
+                    lineFindings.length === 0 &&
                     (context.prLevelCommentResults?.length ?? 0) === 0 &&
                     !hasBlockingFailure,
                 risk: context.riskAssessment,
@@ -104,7 +114,14 @@ export class DecidePrApprovalStage extends BasePipelineStage<CodeReviewPipelineC
                 draft.approvalDecision = result.decision;
                 draft.approvalPolicyEligibility = result.eligibility;
                 draft.approvalReviewSummary = {
-                    lineFindings: context.lineComments?.length ?? 0,
+                    lineFindings: lineFindings.length,
+                    lineCommentIds: lineFindings.map((finding) =>
+                        finding.deliveryStatus === DeliveryStatus.SENT
+                            ? (normalizeReviewFindingId(
+                                  finding.codeReviewFeedbackData?.commentId,
+                              ) ?? null)
+                            : null,
+                    ),
                     prFindings: context.prLevelCommentResults?.length ?? 0,
                     complete:
                         Array.isArray(context.lineComments) &&
@@ -234,30 +251,7 @@ export class DecidePrApprovalStage extends BasePipelineStage<CodeReviewPipelineC
         const sharedRisk = context.riskAssessment;
         let risk: ApprovalRiskAssessment | undefined =
             config.riskAssessmentActive === true
-                ? {
-                      level:
-                          sharedRisk?.status === 'assessed'
-                              ? ((sharedRisk.riskIdentified
-                                    ? 'high'
-                                    : 'low') as 'high' | 'low')
-                              : ('unknown' as const),
-                      reason:
-                          sharedRisk && sharedRisk.status !== 'disabled'
-                              ? sharedRisk.reason
-                              : 'Risk assessment is unavailable.',
-                      reviewedHeadSha:
-                          sharedRisk?.status === 'assessed'
-                              ? sharedRisk.snapshot.headSha
-                              : headSha,
-                      areaMapVersion:
-                          sharedRisk?.status === 'assessed'
-                              ? sharedRisk.areaMapVersion
-                              : undefined,
-                      failure:
-                          sharedRisk?.status === 'unavailable'
-                              ? sharedRisk.failure
-                              : undefined,
-                  }
+                ? approvalRiskFromShared(sharedRisk, headSha)
                 : undefined;
         // Preserve the assessment even if the required label arrives after
         // review; the cron can then reconsider this exact reviewed head.
@@ -297,7 +291,12 @@ export class DecidePrApprovalStage extends BasePipelineStage<CodeReviewPipelineC
                 body: pullRequest.body,
                 headSha,
                 files: fullFiles,
-                teamInstructions: policy.riskInstructions,
+                // The team's rules and its old free-text instruction as
+                // context, as the shared assessment sends them.
+                rules: riskRulesFor(config.riskCriteria, fullFiles),
+                teamContext:
+                    riskContextFor(config.riskCriteria, fullFiles) ??
+                    (policy.riskInstructions?.trim() || undefined),
                 language: config.languageResultPrompt,
                 areaMap,
                 modelSlot: config.resolvedModelSlot,
@@ -305,23 +304,39 @@ export class DecidePrApprovalStage extends BasePipelineStage<CodeReviewPipelineC
         }
         const sharedVeto =
             config.riskAssessmentActive === true
-                ? riskApprovalVeto(true, sharedRisk, headSha, livePr)
+                ? riskApprovalVeto(true, sharedRisk, {
+                      headSha,
+                      baseSha: livePr.base?.sha,
+                      description: livePr,
+                  })
                 : undefined;
+        const approvalInput = {
+            approvalActive: true,
+            policy,
+            author,
+            labels,
+            changedPaths: paths,
+            reviewClean:
+                (context.lineComments?.length ?? 0) === 0 &&
+                (context.prLevelCommentResults?.length ?? 0) === 0 &&
+                !hasBlockingFailure,
+            risk,
+            currentHeadSha: headSha,
+        };
+        // The cron may lift a hold that risk alone caused once the same head
+        // is assessed low, so the hold records that nothing else held it.
         const decision = sharedVeto
-            ? { kind: 'hold' as const, reason: sharedVeto }
-            : evaluateApproval({
-                  approvalActive: true,
-                  policy,
-                  author,
-                  labels,
-                  changedPaths: paths,
-                  reviewClean:
-                      (context.lineComments?.length ?? 0) === 0 &&
-                      (context.prLevelCommentResults?.length ?? 0) === 0 &&
-                      !hasBlockingFailure,
-                  risk,
-                  currentHeadSha: headSha,
-              });
+            ? {
+                  kind: 'hold' as const,
+                  reason: sharedVeto,
+                  ...(evaluateApproval({
+                      ...approvalInput,
+                      policy: policy && { ...policy, assessRisk: false },
+                  }).kind === 'approve'
+                      ? { heldBy: 'risk' as const }
+                      : {}),
+              }
+            : evaluateApproval(approvalInput);
         return this.updateContext(context, (draft) => {
             draft.approvalRisk = risk;
             draft.approvalDecision = {

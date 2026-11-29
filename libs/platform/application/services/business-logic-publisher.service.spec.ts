@@ -1,4 +1,5 @@
 import type { BusinessValidationOutcome } from '@libs/agents/business-validation/business-validation.types';
+import { buildRun } from '@libs/agents/business-validation/runs/run-mapping';
 import { DEFAULT_BUSINESS_LOGIC_SETTINGS } from '@libs/agents/business-validation/settings';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 
@@ -335,6 +336,40 @@ describe('BusinessLogicPublisher', () => {
         );
     });
 
+    it('says whether a re-check changed the result it edits the comment with (#2423)', async () => {
+        const result = (state: 'met' | 'missing') => ({
+            outcome: validated(state),
+            references: [],
+            attempts: [],
+            trackers: [],
+        });
+        const recheck = async (
+            before: 'met' | 'missing',
+            now: 'met' | 'missing',
+        ) => {
+            const { publisher } = build({
+                comment: {
+                    ...buildRun(request, result(before)),
+                    comment: { id: 501 },
+                },
+            });
+            return publisher.publish({
+                request: { ...request, door: 'command' },
+                result: result(now),
+                trigger: 'command',
+            });
+        };
+
+        await expect(recheck('missing', 'missing')).resolves.toMatchObject({
+            comment: 'updated',
+            changed: false,
+        });
+        await expect(recheck('missing', 'met')).resolves.toMatchObject({
+            comment: 'updated',
+            changed: true,
+        });
+    });
+
     it('lists the commits checked before this one, oldest first, one line per commit', async () => {
         const run = (headSha: string, state: string, passed: boolean) => ({
             outcome: 'validated',
@@ -443,6 +478,57 @@ describe('BusinessLogicPublisher', () => {
             result.outcome.kind === 'validated' && result.outcome.passed,
         ).toBe(true);
     });
+
+    // #2788 review: a reworded out-of-scope change keeps its acceptance on
+    // the commit it was given on, never on a new push.
+    it.each([
+        ['the same commit', 'b930556', 'nina'],
+        ['a new push', 'c0ffee1', undefined],
+    ])(
+        'carries an out-of-scope acceptance by its files only on %s',
+        async (_label, headSha, acceptedBy) => {
+            const file = [{ file: 'src/refunds/cache.ts' }];
+            const { publisher } = build({
+                verdict: {
+                    headSha: 'b930556',
+                    tasks: [
+                        {
+                            id: 'SAA-96',
+                            requirements: [],
+                            outOfScope: [
+                                {
+                                    change: 'Adds a Redis cache in front of refunds',
+                                    evidence: file,
+                                    accepted: { by: 'nina', at: 'x' },
+                                },
+                            ],
+                        },
+                    ],
+                },
+            });
+            const outcome = validated('met');
+            outcome.checks[0].verdict.outOfScope = [
+                { change: 'Caches refund lookups in Redis', evidence: file },
+            ];
+
+            const result = await publisher.publish({
+                request,
+                headSha,
+                result: {
+                    outcome,
+                    references: [],
+                    attempts: [],
+                    trackers: [],
+                },
+            });
+
+            expect(
+                result.outcome.kind === 'validated' &&
+                    result.outcome.checks[0].verdict.outOfScope?.[0].accepted
+                        ?.by,
+            ).toBe(acceptedBy);
+        },
+    );
 });
 
 describe('lastVerdictFailed', () => {

@@ -6,9 +6,10 @@ import { Heading } from "@components/ui/heading";
 import { Page } from "@components/ui/page";
 import { Spinner } from "@components/ui/spinner";
 import { useReactQueryInvalidateQueries } from "@hooks/use-invalidate-queries";
+import { getCookies } from "cookies-next/client";
 import { signOut } from "next-auth/react";
 import { deleteFiltersInLocalStorage } from "src/app/(app)/issues/_constants";
-import { getSetupCookieName } from "src/app/(setup)/setup/_components/setup-step-tracker";
+import { SETUP_LAST_STEP_PREFIX } from "src/app/(setup)/setup/_components/setup-step-tracker";
 import { ClientSideCookieHelpers } from "src/core/utils/cookie";
 
 function SignOutContent() {
@@ -18,7 +19,7 @@ function SignOutContent() {
     const reason = searchParams?.get("reason");
 
     useEffect(() => {
-        const wipeOwnSetupCookie = async () => {
+        const wipeOwnSetupCookies = async () => {
             try {
                 const res = await fetch("/api/auth/session", {
                     cache: "no-store",
@@ -26,7 +27,12 @@ function SignOutContent() {
                 const session = await res.json();
                 const userId = session?.user?.userId as string | undefined;
                 if (userId) {
-                    ClientSideCookieHelpers(getSetupCookieName(userId)).delete();
+                    const prefix = `${SETUP_LAST_STEP_PREFIX}-${userId}`;
+                    for (const name of Object.keys(getCookies() ?? {})) {
+                        if (name === prefix || name.startsWith(`${prefix}-`)) {
+                            ClientSideCookieHelpers(name).delete();
+                        }
+                    }
                 }
             } catch {
                 // Session fetch can fail if the auth cookie is already
@@ -62,7 +68,7 @@ function SignOutContent() {
 
         removeQueries();
 
-        wipeOwnSetupCookie().finally(redirectToSignInPage);
+        wipeOwnSetupCookies().finally(redirectToSignInPage);
     }, [reason, router, removeQueries]);
 
     return (

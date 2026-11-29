@@ -1,3 +1,4 @@
+import { CronShutdownService } from '@libs/core/infrastructure/services/cron-run-gate';
 import { Module } from '@nestjs/common';
 import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -75,8 +76,9 @@ import { WorkflowCoreModule } from '@libs/core/workflow/modules/workflow-core.mo
         // doesn't expose the token across module boundaries. @Global so
         // double-registration is idempotent.
         WorkflowCoreModule,
-        // ScheduleModule.forRoot() is idempotent across the dependency
-        // graph — Nest only registers the scheduler once. Importing it
+        // ScheduleModule.forRoot() is registered once only because every
+        // entry point boots with NEST_APP_OPTIONS (Nest 11 otherwise makes
+        // each forRoot() its own instance and runs every @Cron twice). Importing it
         // here means the notifications module's @Cron-driven worker
         // runs even in deployments that don't pull in CronModule.
         ScheduleModule.forRoot(),
@@ -87,6 +89,10 @@ import { WorkflowCoreModule } from '@libs/core/workflow/modules/workflow-core.mo
         ]),
     ],
     providers: [
+        // Stops @GatedCron runs before the database closes. Provided here
+        // only: api, worker and webhooks all import this module, and a second
+        // instance would hold shutdown for its own budget again.
+        CronShutdownService,
         // ── Repositories ──────────────────────────────────────
         {
             provide: NOTIFICATION_DELIVERY_REPOSITORY_TOKEN,

@@ -60,10 +60,13 @@ export interface ICodeBaseConfigService {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { id: string; name: string };
         overrideConfig?: boolean;
+        tolerateReviewSettingsErrors?: boolean;
         directoryPath?: string;
         directoryId?: string;
         defaultBranch?: string;
         removeProperties?: boolean;
+        /** A non-boolean `conversation.implicitReplies` was dropped. */
+        onRejectedImplicitReplies?: () => void;
     }): Promise<KodusConfigFile | undefined>;
 
     getE2BIpAddress(): Promise<string | null>;

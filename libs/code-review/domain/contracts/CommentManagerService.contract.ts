@@ -98,6 +98,13 @@ export interface ICommentManagerService {
         reviewWarnings?: import('@libs/code-review/infrastructure/agents/engine/review-warnings').ReviewWarning[],
         singleAgentRun?: boolean,
         approvalDecision?: import('@libs/code-review/domain/approval/approval-decision').ApprovalDecision,
+        extraLine?: string,
+        prLevelCommentResults?: Array<CommentResult>,
+        /**
+         * Agent named on lastReviewError, or every primary reviewer that
+         * shares its quota failure.
+         */
+        reviewErrorAgentName?: string | readonly string[],
     ): Promise<void>;
 
     updateSummarizationInPR(
@@ -178,5 +185,8 @@ export interface ICommentManagerService {
         reviewErrorCustomMessage?: string,
         reviewWarnings?: import('@libs/code-review/infrastructure/agents/engine/review-warnings').ReviewWarning[],
         approvalDecision?: import('@libs/code-review/domain/approval/approval-decision').ApprovalDecision,
+        /** Agent named on lastReviewError, when the failure was attributed. */
+        reviewErrorAgentName?: string | readonly string[],
+        extraLine?: string,
     ): Promise<void>;
 }
