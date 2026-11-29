@@ -1,19 +1,18 @@
 import { assertContextWindowFitsOverhead } from '@libs/code-review/infrastructure/agents/collaborators/context-fit-planner';
 import { AgentContextWindowTooSmallError } from '@libs/llm/errors';
-import { resolveAdaptiveProfile } from '@libs/code-review/infrastructure/agents/engine/adaptive-fit';
 
 describe('assertContextWindowFitsOverhead', () => {
-    const check = (overheadTokens: number, contextWindow: number) => () =>
+    const check = (overheadTokens: number, contextWindow: number, inputRoom?: number) => () =>
         assertContextWindowFitsOverhead({
             overheadTokens,
-            adaptiveProfile: resolveAdaptiveProfile(contextWindow),
+            inputRoom,
             contextWindow,
             modelName: 'llama',
         });
 
     it('error carries the measured overhead for telemetry/UI', () => {
         try {
-            check(7_000, 12_288)();
+            check(7_000, 12_288, 7_000)();
             throw new Error('should have thrown');
         } catch (e) {
             expect(e).toBeInstanceOf(AgentContextWindowTooSmallError);
@@ -24,12 +23,12 @@ describe('assertContextWindowFitsOverhead', () => {
         }
     });
 
-    describe('on a small window the overhead must leave room in the prompt budget', () => {
-        it('throws once the overhead reaches 55% of the window', () => {
-            expect(check(6_758, 12_288)).toThrow(
+    describe('on a small window the overhead must leave input room after the answer', () => {
+        it('uses remaining input room even above the batching target', () => {
+            expect(check(9_000, 12_288, 9_000)).toThrow(
                 AgentContextWindowTooSmallError,
             );
-            expect(check(6_757, 12_288)).not.toThrow();
+            expect(check(7_000, 12_288, 9_000)).not.toThrow();
         });
 
         it('runs a small PR whose real fixed prompt fits (#2205 QA)', () => {

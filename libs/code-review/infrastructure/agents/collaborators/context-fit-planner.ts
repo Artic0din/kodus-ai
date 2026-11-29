@@ -13,8 +13,6 @@ import { AgentContextWindowTooSmallError } from '@libs/llm/errors';
 import { estimateTextTokens } from '@libs/llm/token-estimate';
 import { isFileMatchingGlob } from '@libs/common/utils/glob-utils';
 
-import { type AdaptiveProfile } from '@libs/code-review/infrastructure/agents/engine/adaptive-fit';
-
 /**
  * One file's diff in tokens, counted once per file. A flat 4 chars/token
  * undercounted dense diffs (line-numbered data runs 2.6-3.0 on DeepSeek), so
@@ -75,21 +73,13 @@ export const LARGE_PR_AGGRESSIVE_FILTER_PATTERNS = [
  */
 export function assertContextWindowFitsOverhead(params: {
     overheadTokens: number;
-    adaptiveProfile?: AdaptiveProfile;
+    inputRoom?: number;
     contextWindow: number;
     modelName: string;
 }): void {
     const { overheadTokens } = params;
 
-    // On a small window, overhead past the prompt budget leaves no room
-    // for a batch's diff and the answer: every batch would overflow. A
-    // full-size window keeps the whole window as the limit, so a huge
-    // callGraph still runs as one batch.
-    const smallWindow =
-        !!params.adaptiveProfile && params.adaptiveProfile.kind !== 'full';
-    const limit = smallWindow
-        ? Math.floor(params.contextWindow * PROMPT_BUDGET_RATIO)
-        : params.contextWindow;
+    const limit = params.inputRoom ?? params.contextWindow;
     if (overheadTokens >= limit) {
         throw new AgentContextWindowTooSmallError({
             contextWindow: params.contextWindow,

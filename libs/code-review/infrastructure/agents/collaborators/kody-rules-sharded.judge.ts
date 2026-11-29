@@ -433,8 +433,7 @@ function flaggedByModeration(err: unknown): boolean {
             const metadata = (
                 body as { error?: { metadata?: unknown } } | undefined
             )?.error?.metadata as
-                | { reasons?: unknown; flagged_input?: unknown }
-                | undefined;
+                { reasons?: unknown; flagged_input?: unknown } | undefined;
             if (
                 Array.isArray(metadata?.reasons) ||
                 typeof metadata?.flagged_input === 'string'
@@ -962,20 +961,37 @@ function contextLines(
     ];
 }
 
-function fileShardUser(
+function fileShardHead(
+    rules: Array<Partial<IKodyRule>>,
+    referenceSection: ReferenceSection,
+    prTitle?: string,
+    prBody?: string,
+): string {
+    // Everything before the file is the same for every shard with the same
+    // rules: the prefix those shards can share in the provider's prompt cache.
+    return (
+        [
+            `<Rules>`,
+            ruleBlock(rules, referenceSection?.idsByRule),
+            `</Rules>`,
+            ``,
+            ...(referenceSection?.lines ?? []),
+            ...intentLines(prTitle, prBody),
+        ].join('\n') + '\n'
+    );
+}
+
+function fileShardTail(
     file: FileChange,
     rules: Array<Partial<IKodyRule>>,
     verifyRepositoryFacts: boolean,
     languageLabel?: string | null,
     detectorHits?: DetectorHitIndex,
-    prTitle?: string,
-    prBody?: string,
     contextSlices?: Map<string, RetrievedSlice[]>,
     fileContents?: Map<string, string>,
     previousDecisions?: PrDecisionRecord[],
     ruleTitleByUuid?: ReadonlyMap<string, string>,
-    referenceSection?: ReferenceSection,
-): { user: string; head: string } {
+): string {
     const diff = (file as any).patchWithLinesStr ?? file.patch ?? '';
     // The PR's whole history (capped upstream at MAX_PR_DECISIONS), not only
     // this file's: a rule violation repeated after the code moved to another
@@ -985,17 +1001,7 @@ function fileShardUser(
         ruleTitleByUuid,
         { repeatsCheckedLater: true },
     );
-    // Everything before the file is the same for every shard with the same
-    // rules: the prefix those shards can share in the provider's prompt cache.
-    const head = [
-        `<Rules>`,
-        ruleBlock(rules, referenceSection?.idsByRule),
-        `</Rules>`,
-        ``,
-        ...(referenceSection?.lines ?? []),
-        ...intentLines(prTitle, prBody),
-    ].join('\n');
-    const tail = [
+    return [
         // The whole file BEFORE the diff: the reader needs the world before
         // the change to it.
         //
@@ -1043,7 +1049,6 @@ function fileShardUser(
             : []),
         `{"violations":[{"ruleId":<n>,"relevantLinesStart":<line>,"relevantLinesEnd":<line>,"language":"<lang>","existingCode":"<offending code>","improvedCode":"<fixed code or null>","suggestionContent":"WHAT/WHY/HOW","oneSentenceSummary":"<${TITLE_PROMPT_SPEC}>","claimKind":"<unused|missing|duplicate|none>","claimSymbol":"<symbol or null>","claimPath":"<path or null>",${verifyRepositoryFacts ? '"needsRepositoryEvidence":<true|false>,' : ''}"revisesSuggestionId":"<Id or null>"}]}`,
     ].join('\n');
-    return { head: `${head}\n`, user: `${head}\n${tail}` };
 }
 
 /**
@@ -1636,9 +1641,13 @@ export async function judgeKodyRulesSharded(
 
     reportUnjudgedFileRules(fileRules, fileShards, logger);
 
-    // Build every file shard's prompt first: shards whose head (rules,
-    // references, intent) is identical form a group, and the group's later
-    // shards run after its first so they can read its prompt-cache write.
+    // Shards with the same prefix share the leader's cache write. File bodies
+    // are rendered only as their requests are dispatched.
+    type PreparedFileShard = (typeof fileShards)[number] & {
+        verifyRepositoryFacts: boolean;
+        prompt: { system: string; head: string };
+    };
+    const groupsByHead = new Map<string, PreparedFileShard[]>();
     const prepared = fileShards.map(({ file, applicable }) => {
         const referenceSection = referenceSectionFor(applicable);
         const verifyRepositoryFacts = applicable.some((r) => !r.detector);
@@ -1646,29 +1655,24 @@ export async function judgeKodyRulesSharded(
             fileSystemPrompt(verifyRepositoryFacts),
             referenceSection,
         );
-        const prompt = fileShardUser(
+        const head = fileShardHead(
+            applicable,
+            referenceSection,
+            prTitle,
+            prBody,
+        );
+        const key = `${system}\u0000${head}`;
+        const group = groupsByHead.get(key);
+        const shard = {
             file,
             applicable,
             verifyRepositoryFacts,
-            languageLabel,
-            detectorHits,
-            prTitle,
-            prBody,
-            contextSlices,
-            fileContents,
-            previousDecisions,
-            ruleTitleByUuid,
-            referenceSection,
-        );
-        return { file, applicable, verifyRepositoryFacts, system, ...prompt };
-    });
-    const groupsByHead = new Map<string, typeof prepared>();
-    for (const shard of prepared) {
-        const key = `${shard.system}\u0000${shard.head}`;
-        const group = groupsByHead.get(key);
+            prompt: group?.[0].prompt ?? { system, head },
+        };
         if (group) group.push(shard);
         else groupsByHead.set(key, [shard]);
-    }
+        return shard;
+    });
     const groups = [...groupsByHead.values()];
     const shared = new Set(groups.filter((g) => g.length > 1).flat());
 
@@ -1689,15 +1693,27 @@ export async function judgeKodyRulesSharded(
             const ruleUuids = applicable.map((r) => r.uuid ?? '');
             let call: Promise<unknown> | undefined;
             try {
+                const { system, head } = shard.prompt;
+                const tail = fileShardTail(
+                    file,
+                    applicable,
+                    shard.verifyRepositoryFacts,
+                    languageLabel,
+                    detectorHits,
+                    contextSlices,
+                    fileContents,
+                    previousDecisions,
+                    ruleTitleByUuid,
+                );
                 const judged = runJudge({
-                    system: shard.system,
-                    user: shard.user,
+                    system,
+                    user: head + tail,
                     filename: file.filename,
                     ruleUuids,
                     ruleUnits: applicable,
                     verifyRepositoryFacts: shard.verifyRepositoryFacts,
                     ...(cacheable && shared.has(shard)
-                        ? { cachePrefix: shard.head }
+                        ? { cachePrefix: head }
                         : {}),
                 });
                 call = judged;

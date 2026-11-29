@@ -29,7 +29,8 @@ import {
     type PromptAgentMeta,
 } from '@libs/code-review/infrastructure/agents/prompts/prompt-builder';
 import { resolveContextWindowWithSource } from '@libs/llm/model-context-window';
-import { cappedByFallback } from '@libs/llm/slot-window';
+import { cappedByFallback, slotInputRoom } from '@libs/llm/slot-window';
+import { declaredAnswerTokens } from '@libs/llm/model-invocation';
 import {
     buildPathMismatchWarning,
     buildVerifyUnavailableWarning,
@@ -443,16 +444,30 @@ export abstract class BaseCodeReviewAgentProvider {
         const toolSchemaTokens = this.measureToolSchemaTokens(input);
         const fixedPromptTokens = (current: ReviewAgentInput) =>
             this.measureFixedPromptTokens(current, toolSchemaTokens);
+        const inputRoom =
+            adaptiveProfile.kind === 'full'
+                ? contextWindow
+                : Math.min(
+                      contextWindow,
+                      await slotInputRoom(byokConfig, async (slot) =>
+                          (await declaredAnswerTokens(
+                              slot,
+                              slot?.maxOutputTokens && slot.maxOutputTokens > 0
+                                  ? slot.maxOutputTokens
+                                  : undefined,
+                          )) ?? 0,
+                      ),
+                  );
         assertContextWindowFitsOverhead({
             overheadTokens: fixedPromptTokens(input),
-            adaptiveProfile,
+            inputRoom,
             contextWindow,
             modelName,
         });
         if (adaptiveProfile.compactPrompt) {
             emitWarning('PROMPT_COMPACTED');
         }
-        const promptBudget = Math.floor(contextWindow * PROMPT_BUDGET_RATIO);
+        const promptBudget = Math.min(inputRoom, Math.floor(contextWindow * PROMPT_BUDGET_RATIO));
         // Adaptive fit: when the profile says so, truncate per-file
         // diffs before estimating tokens. Each truncated file gets a
         // marker so the agent knows context is missing. Skipped when

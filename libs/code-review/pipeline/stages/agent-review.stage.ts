@@ -3591,7 +3591,9 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
         return history.map((earlier) =>
             earlier.commentId &&
             answered.has(earlier.commentId) &&
-            !(fileLevelOnly && !earlier.relevantFile)
+            (!fileLevelOnly ||
+                earlier.commentScope === 'inline' ||
+                (earlier.commentScope === undefined && !!earlier.relevantLinesStart))
                 ? { ...earlier, answered: true }
                 : earlier,
         );

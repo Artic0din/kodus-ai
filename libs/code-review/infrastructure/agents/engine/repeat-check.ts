@@ -515,7 +515,7 @@ function parseVerdicts(
             continue;
         const n = Number(e.finding);
         if (!Number.isInteger(n) || n < 0 || n >= batch.length) continue;
-        if (e.verdict === 'different_problem' || e.verdict === 'new_place') {
+        if (e.verdict === 'different_problem') {
             decided.add(n);
             continue;
         }
@@ -523,7 +523,9 @@ function parseVerdicts(
         const id = String(e.earlierId ?? '');
         const earlier = batch[n].candidates.find((c) => c.suggestionId === id);
         if (!earlier) continue;
-        if (e.verdict === 'same_occurrence') {
+        if (e.verdict === 'new_place') {
+            decided.add(n);
+        } else if (e.verdict === 'same_occurrence') {
             decided.add(n);
             if (!repeats.has(n)) repeats.set(n, earlier);
             reversals.delete(n);

@@ -263,6 +263,25 @@ it.each([
     },
 );
 
+it('invalidates a risk snapshot when indentation turns a paragraph into a code block', () => {
+    const prose = prRiskSnapshot({ ...input, body: 'Example' });
+    const code = prRiskSnapshot({ ...input, body: '    Example' });
+    expect(code.descriptionKey).not.toBe(prose.descriptionKey);
+    expect(code.assessmentKey).not.toBe(prose.assessmentKey);
+});
+
+it.each(['package.json', 'config/permissions.json'])(
+    'holds risk assessment when a provider omits the patch for %s',
+    async (filename) => {
+        const result = await assessPrRisk({
+            ...input,
+            files: [{ ...input.files[0], filename, patch: undefined }],
+        });
+        expect(result.status).toBe('unavailable');
+        expect(LLM.run).not.toHaveBeenCalled();
+    },
+);
+
 it('reuses an assessment when the provider returns the same text with CRLF or a trailing newline', () => {
     const lf = prRiskSnapshot({ ...input, body: 'Line one\nLine two' });
     const crlf = prRiskSnapshot({ ...input, body: 'Line one\r\nLine two\n' });

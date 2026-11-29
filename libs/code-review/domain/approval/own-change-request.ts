@@ -104,18 +104,16 @@ export function hasOpenChangeRequestFinding(
         return commentId ? String(commentId) : postedAs.get(id);
     };
     const covered = new Set(
-        suggestionIds.map(commentOf).filter((id): id is string => !!id),
+        suggestionIds.flatMap((id) =>
+            [commentOf(id), postedAs.get(id)].filter(
+                (comment): comment is string => !!comment,
+            ),
+        ),
     );
-    const commentOnly = (changeRequest.commentIds ?? []).filter(
+    const toCheck = (changeRequest.commentIds ?? []).filter(
         (id) => String(id ?? '') !== '' && !covered.has(String(id)),
     );
-    if (
-        commentOnly.length &&
-        hasOpenFinding(commentOnly, comments, platformType)
-    ) {
-        return true;
-    }
-    return suggestionIds.some((id) => {
+    for (const id of suggestionIds) {
         const finding = byId.get(id);
         if (
             finding &&
@@ -123,11 +121,11 @@ export function hasOpenChangeRequestFinding(
                 normalizeImplementationStatus(finding.implementationStatus),
             )
         ) {
-            return false;
+            continue;
         }
         const commentId = commentOf(id);
-        return (
-            !commentId || hasOpenFinding([commentId], comments, platformType)
-        );
-    });
+        if (!commentId) return true;
+        toCheck.push(commentId);
+    }
+    return toCheck.length > 0 && hasOpenFinding(toCheck, comments, platformType);
 }

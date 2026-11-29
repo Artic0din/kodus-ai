@@ -1,6 +1,6 @@
 import {
     hasRuleEvidence,
-    hasSourceRefutation,
+    citesProvisionalRefutation,
     kodyRuleEvidenceVerifier,
 } from './kody-rule-evidence';
 import { LLM } from '@libs/llm/llm';
@@ -27,7 +27,7 @@ const violation = {
 };
 
 describe('Kody Rule evidence', () => {
-    it('accepts a refutation only when it cites a decisive line that was read', () => {
+    it('recognizes a provisional refutation with a citation to a line that was read', () => {
         const protectedRoute = {
             path: read.path,
             content: '18: @requirePolicy(Access.ExportReports)',
@@ -37,10 +37,12 @@ describe('Kody Rule evidence', () => {
             confidence: 'high' as const,
             rationale: 'The guard is applied at src/controller.ts:18.',
         };
-        expect(hasSourceRefutation(refutation, [protectedRoute])).toBe(true);
-        expect(hasSourceRefutation(refutation, [])).toBe(false);
+        expect(citesProvisionalRefutation(refutation, [protectedRoute])).toBe(
+            true,
+        );
+        expect(citesProvisionalRefutation(refutation, [])).toBe(false);
         expect(
-            hasSourceRefutation(
+            citesProvisionalRefutation(
                 {
                     ...refutation,
                     rationale: 'The guard is at src/controller.ts:29.',
@@ -49,7 +51,7 @@ describe('Kody Rule evidence', () => {
             ),
         ).toBe(false);
         expect(
-            hasSourceRefutation({ ...refutation, confidence: 'low' }, [
+            citesProvisionalRefutation({ ...refutation, confidence: 'low' }, [
                 protectedRoute,
             ]),
         ).toBe(false);
@@ -143,6 +145,43 @@ describe('Kody Rule evidence deadline', () => {
             undefined,
             false,
         );
+
+    it('sends a cited provisional refutation to the independent judge', async () => {
+        const provisional = {
+            keep: false,
+            confidence: 'high',
+            rationale: 'Refuted at src/controller.ts:18.',
+        };
+        jest.spyOn(AiSdkAgentRunner.prototype, 'run').mockImplementation(
+            async (_spec, _input, options) => {
+                (options.services?.readEvidence as Array<typeof read>).push(
+                    read,
+                );
+                return {
+                    status: 'completed',
+                    steps: [],
+                    trace: [],
+                    artifacts: [
+                        { type: 'submitVerdict', payload: provisional },
+                    ],
+                } as never;
+            },
+        );
+        const judge = jest.spyOn(LLM, 'run').mockResolvedValue(violation as never);
+        const verify = kodyRuleEvidenceVerifier(
+            { changedFiles: [] } as unknown as ReviewAgentInput,
+            undefined,
+            true,
+        );
+        await expect(
+            verify(candidate, shard, Date.now() + 60_000),
+        ).resolves.toBe('verified');
+        const input = judge.mock.calls[0][0] as { user: string };
+        expect(JSON.parse(input.user)).toMatchObject({
+            excerpts: [read],
+            provisionalRefutation: provisional.rationale,
+        });
+    });
 
     it('withholds a candidate once the deadline expires without asking for a verdict', async () => {
         const judge = jest

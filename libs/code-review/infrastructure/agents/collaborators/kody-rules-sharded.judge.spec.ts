@@ -906,6 +906,26 @@ describe('judgeKodyRulesSharded — deterministic file×rule sweep (#1449)', () 
 });
 
 describe('judgeKodyRulesSharded — input edge cases', () => {
+    it('renders each file body only when its shard runs', async () => {
+        const files = new Map([
+            ['src/a.ts', 'export const a = 1;'],
+            ['src/b.ts', 'export const b = 2;'],
+        ]);
+        const read = jest.spyOn(files, 'get');
+        const observed: number[] = [];
+        await judgeKodyRulesSharded({
+            changedFiles: [file('src/a.ts', '1 +a'), file('src/b.ts', '1 +b')],
+            rules: [{ uuid: 'r1', title: 't', rule: 'r', path: '**/*.ts' }],
+            fileContents: files,
+            concurrency: 1,
+            runJudge: async () => {
+                observed.push(read.mock.calls.length);
+                return [];
+            },
+        });
+        expect(observed).toEqual([1, 2]);
+    });
+
     it('runs no shard for an empty PR or an empty rule set', async () => {
         const empty = {
             violations: [],

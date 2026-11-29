@@ -1187,7 +1187,7 @@ describe('checkRepeats', () => {
             })
             .mockResolvedValueOnce({
                 verdicts: [
-                    { finding: 0, verdict: 'new_place', earlierId: null },
+                    { finding: 0, verdict: 'new_place', earlierId: 'bug-old' },
                 ],
             });
         const result = await checkRepeats([first, second], [bugComment], {
@@ -1202,6 +1202,40 @@ describe('checkRepeats', () => {
         expect(result.repeats.map(({ finding }) => finding)).toEqual([first]);
         expect(result.model).toBe('ok');
     });
+
+    it.each([null, 'other-review'])(
+        'retries an unrecognized new-place comparison (%s)',
+        async (earlierId) => {
+            const finding = {
+                label: 'bug',
+                relevantFile: 'src/retry.ts',
+                suggestionContent: bugComment.suggestionContent,
+            };
+            runSpy
+                .mockResolvedValueOnce({
+                    verdicts: [{ finding: 0, verdict: 'new_place', earlierId }],
+                })
+                .mockResolvedValueOnce({
+                    verdicts: [
+                        {
+                            finding: 0,
+                            verdict: 'same_occurrence',
+                            earlierId: 'bug-old',
+                        },
+                    ],
+                });
+
+            const result = await checkRepeats([finding], [bugComment], {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+
+            expect(runSpy).toHaveBeenCalledTimes(2);
+            expect(result.repeats.map(({ finding }) => finding)).toEqual([
+                finding,
+            ]);
+        },
+    );
 
     it('without a model, posts what it could not match by code', async () => {
         hasManagedModelKeyMock.mockReturnValue(false);

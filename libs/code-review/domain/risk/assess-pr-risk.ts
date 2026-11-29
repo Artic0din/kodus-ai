@@ -145,8 +145,7 @@ export async function assessPrRisk(
     const result = await assessChangeRisk({
         organizationId: input.organizationId,
         prNumber: input.prNumber,
-        title: input.title,
-        body: input.body,
+        ...normalizedPrText(input),
         headSha: input.headSha,
         files: input.files,
         rules: riskRulesFor(input.criteria, input.files),
