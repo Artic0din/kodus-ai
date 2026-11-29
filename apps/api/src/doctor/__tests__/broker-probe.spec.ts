@@ -1,7 +1,10 @@
 import { EventEmitter } from 'node:events';
 import * as amqplib from 'amqplib';
 
-import { amqpBrokerProbe, BROKER_CLOSE_TIMEOUT_MS } from '../checks/broker.checks';
+import {
+    amqpBrokerProbe,
+    BROKER_CLOSE_TIMEOUT_MS,
+} from '../checks/broker.checks';
 
 jest.mock('amqplib', () => ({ connect: jest.fn() }));
 
@@ -50,6 +53,39 @@ describe('the dedicated doctor AMQP probe', () => {
             expect(destroy).toHaveBeenCalledTimes(1);
         },
     );
+
+    it('returns the broker alarm when setup has not answered', async () => {
+        jest.useFakeTimers();
+        const { channel, connection, destroy } = setup();
+        channel.bindQueue.mockImplementation(stall);
+        const broker = await amqpBrokerProbe.connect('amqp://test.invalid');
+        const result = broker.delayedRoundTrip('exchange', 100, 1000);
+
+        await jest.advanceTimersByTimeAsync(0);
+        connection.emit('blocked', 'disk alarm');
+        await jest.advanceTimersByTimeAsync(1000);
+
+        await expect(result).resolves.toEqual({
+            outcome: 'blocked',
+            reason: 'disk alarm',
+        });
+        expect(channel.publish).not.toHaveBeenCalled();
+        expect(destroy).toHaveBeenCalledTimes(1);
+    });
+
+    it('distinguishes immediate delivery from an honored delay', async () => {
+        jest.useFakeTimers();
+        const { channel } = setup();
+        channel.consume.mockImplementation(async (_queue, onMessage) => {
+            setTimeout(() => onMessage({}), 5);
+        });
+        const broker = await amqpBrokerProbe.connect('amqp://test.invalid');
+        const result = broker.delayedRoundTrip('exchange', 100, 1000);
+
+        await jest.advanceTimersByTimeAsync(5);
+
+        await expect(result).resolves.toEqual({ outcome: 'early' });
+    });
 
     it('keeps an observed delivery when the channel stalls during cleanup', async () => {
         jest.useFakeTimers();

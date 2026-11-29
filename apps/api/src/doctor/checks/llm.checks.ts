@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { describeEnvLLMConfig } from '@libs/llm/env-llm-config';
 import {
     isEndpointSuffixWarning,
@@ -209,12 +210,34 @@ export function llmCheck(deps: LlmDeps): DoctorCheck {
             const now = deps.now ?? Date.now;
             const deadline = now() + LLM_BUDGET_MS;
 
+            const identity = (slot: NormalizedModel | undefined) =>
+                slot && [
+                    slot.provider,
+                    slot.model,
+                    slot.baseURL,
+                    slot.credentialId,
+                    slot.apiKey,
+                    slot.vertexLocation,
+                    slot.awsRegion,
+                    slot.awsBearerToken,
+                    slot.awsAccessKeyId,
+                    slot.awsSecretAccessKey,
+                    slot.awsSessionToken,
+                ];
             const keyOf = (
                 slot: NormalizedModel | undefined,
                 organizationId: string,
             ) =>
                 slot
-                    ? `byok:${slot.provider}:${slot.model}:${slot.baseURL ?? ''}:${organizationId}`
+                    ? createHash('sha256')
+                          .update(
+                              JSON.stringify([
+                                  organizationId,
+                                  identity(slot),
+                                  identity(slot.fallback),
+                              ]),
+                          )
+                          .digest('hex')
                     : 'env';
 
             // A probe gets its full timeout or does not start: cutting it

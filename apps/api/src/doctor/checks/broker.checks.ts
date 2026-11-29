@@ -65,6 +65,7 @@ export const BROKER_CLOSE_TIMEOUT_MS = 2000;
  */
 export type DelayedRoundTrip =
     | { outcome: 'arrived' }
+    | { outcome: 'early' }
     | { outcome: 'lost' }
     | { outcome: 'blocked'; reason: string };
 
@@ -119,7 +120,7 @@ export const amqpBrokerProbe: BrokerProbe = {
             transport.stream?.destroy();
         };
         let blocked: string | null = null;
-        const onBlocked: Array<(reason: string) => void> = [];
+        const onBlocked = new Set<(reason: string) => void>();
         connection.on('blocked', (reason: string) => {
             blocked = reason || 'resource alarm';
             onBlocked.forEach((notify) => notify(blocked!));
@@ -165,8 +166,19 @@ export const amqpBrokerProbe: BrokerProbe = {
             // pattern matches (workflow.jobs.*.<TYPE>): the probe message
             // reaches nobody else, and the queue goes away with the channel.
             delayedRoundTrip: async (exchange, delayMs, waitMs) => {
-                const deadline = Date.now() + waitMs;
+                if (blocked) {
+                    destroyConnection();
+                    return { outcome: 'blocked', reason: blocked };
+                }
+                let notifyBlocked: ((reason: string) => void) | undefined;
+                const alarm = new Promise<DelayedRoundTrip>((resolve) => {
+                    notifyBlocked = (reason) =>
+                        resolve({ outcome: 'blocked', reason });
+                    onBlocked.add(notifyBlocked);
+                });
                 let observed: DelayedRoundTrip | undefined;
+                let finishDelivery:
+                    ((result: DelayedRoundTrip) => void) | undefined;
                 const probe = withChannel<DelayedRoundTrip>(
                     async (ch) => {
                         const { queue } = await ch.assertQueue('', {
@@ -174,55 +186,59 @@ export const amqpBrokerProbe: BrokerProbe = {
                             autoDelete: true,
                             durable: false,
                         });
+                        if (destroyed) return { outcome: 'lost' };
                         const routingKey = `kodus.doctor.probe.${randomUUID()}`;
                         await ch.bindQueue(queue, exchange, routingKey);
-                        const remaining = deadline - Date.now();
-                        if (remaining <= 0) return { outcome: 'lost' };
-                        // The broker may have blocked the connection already,
-                        // during the checks above: a publish now is swallowed.
-                        if (blocked) {
-                            observed = { outcome: 'blocked', reason: blocked };
-                            return observed;
-                        }
-                        let timer: NodeJS.Timeout | undefined;
-                        const result = new Promise<DelayedRoundTrip>(
+                        if (destroyed) return { outcome: 'lost' };
+
+                        let publishedAt: number;
+                        const delivery = new Promise<DelayedRoundTrip>(
                             (resolve) => {
-                                timer = setTimeout(
-                                    () => resolve({ outcome: 'lost' }),
-                                    remaining,
-                                );
-                                onBlocked.push((reason) =>
-                                    resolve({ outcome: 'blocked', reason }),
-                                );
-                                // Rejects with "Channel closed" when the
-                                // channel goes before consume-ok (an early
-                                // resolve closes it): nothing to report then.
-                                ch.consume(
-                                    queue,
-                                    (msg) =>
-                                        msg && resolve({ outcome: 'arrived' }),
-                                    { noAck: true },
-                                ).catch(() => undefined);
+                                finishDelivery = resolve;
+                                void ch
+                                    .consume(
+                                        queue,
+                                        (msg) => {
+                                            if (!msg) return;
+                                            observed = {
+                                                outcome:
+                                                    performance.now() -
+                                                        publishedAt <
+                                                    delayMs
+                                                        ? 'early'
+                                                        : 'arrived',
+                                            };
+                                            resolve(observed);
+                                        },
+                                        { noAck: true },
+                                    )
+                                    .catch(() => undefined);
                             },
                         );
+                        publishedAt = performance.now();
                         ch.publish(exchange, routingKey, Buffer.from('{}'), {
                             headers: { 'x-delay': delayMs },
                             persistent: false,
                         });
-                        try {
-                            observed = await result;
-                            return observed;
-                        } finally {
-                            clearTimeout(timer);
-                        }
+                        return delivery;
                     },
                     { outcome: 'lost' },
                 );
-                const outcome = await bounded(probe, waitMs);
-                if (outcome !== PROBE_TIMEOUT) return outcome;
-                destroyConnection();
-                // An observed result still counts if only channel close stalled.
-                return observed ?? { outcome: 'lost' };
+                try {
+                    const outcome = await bounded(
+                        Promise.race([probe, alarm]),
+                        waitMs,
+                    );
+                    if (outcome === PROBE_TIMEOUT) {
+                        destroyConnection();
+                        return observed ?? { outcome: 'lost' };
+                    }
+                    if (outcome.outcome === 'blocked') destroyConnection();
+                    return outcome;
+                } finally {
+                    if (notifyBlocked) onBlocked.delete(notifyBlocked);
+                    finishDelivery?.({ outcome: 'lost' });
+                }
             },
             close: async () => {
                 if (destroyed) return;
@@ -339,6 +355,15 @@ function delayedTripResult(trip: DelayedRoundTrip): DoctorResult {
             check: 'broker.delayed_delivery',
             status: 'ok',
             title: 'A delayed test message came back: retries are delivered.',
+        };
+    }
+    if (trip.outcome === 'early') {
+        return {
+            check: 'broker.delayed_delivery',
+            status: 'warn',
+            title: 'A test message arrived before its configured delay.',
+            impact: 'Review retries may run without their scheduled backoff.',
+            fix: 'Check that the delayed message plugin honors x-delay on the retry exchange.',
         };
     }
     if (trip.outcome === 'blocked') {

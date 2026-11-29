@@ -30,18 +30,21 @@ describe('probeWebhookUrl', () => {
         expect(Object.keys(init.headers)).not.toContain('x-github-event');
     });
 
-    it('sends no Azure credential, even when the configured URL contains one', async () => {
-        global.fetch = answering(403, 'Unauthorized');
-        const answer = await probeWebhookUrl(
-            'https://api.acme.dev/azure-repos/webhook?token=test-value&route=webhook',
-            'AZURE_REPOS',
-        );
+    it.each(['http', 'https'])(
+        'sends no Azure credential over %s',
+        async (protocol) => {
+            global.fetch = answering(403, 'Unauthorized');
+            const answer = await probeWebhookUrl(
+                `${protocol}://api.acme.dev/azure-repos/webhook?token=test-value&route=webhook`,
+                'AZURE_REPOS',
+            );
 
-        const [url] = (global.fetch as jest.Mock).mock.calls[0];
-        expect(new URL(url).searchParams.get('token')).toBeNull();
-        expect(new URL(url).searchParams.get('route')).toBe('webhook');
-        expect(answer.status).toBe(403);
-    });
+            const [url] = (global.fetch as jest.Mock).mock.calls[0];
+            expect(new URL(url).searchParams.get('token')).toBeNull();
+            expect(new URL(url).searchParams.get('route')).toBe('webhook');
+            expect(answer.status).toBe(403);
+        },
+    );
 
     it('cancels a large response after reading a bounded preview', async () => {
         const cancel = jest.fn();

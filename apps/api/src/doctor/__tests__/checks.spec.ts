@@ -1467,6 +1467,32 @@ describe('doctor checks — each condition in scope, one at a time', () => {
                 expectActionable(results);
             });
 
+            it('probes separate credentials for routes that name the same model', async () => {
+                const config = byok({
+                    defaultModelId: 'm-A',
+                    taskOverrides: { prSummary: 'm-B' },
+                });
+                config.credentials.push({
+                    id: 'c-2',
+                    provider: 'openai',
+                    apiKey: 'enc-other',
+                });
+                config.models[1] = {
+                    id: 'm-B',
+                    credentialId: 'c-2',
+                    model: 'gpt-4o',
+                };
+                const deps = llmDeps({ byok: config });
+
+                await llmCheck(deps).run(ctx());
+
+                expect(
+                    deps.complete.mock.calls.map(
+                        ([params]) => params.slot?.credentialId,
+                    ),
+                ).toEqual(expect.arrayContaining(['c-oa', 'c-2']));
+            });
+
             it('primary and fallback both failing still fails', async () => {
                 const deps = llmDeps({
                     byok: byok({

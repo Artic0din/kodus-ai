@@ -480,14 +480,23 @@ export class SelfHostedDoctorService {
         if (/^\d+$/.test(repositoryId)) {
             ids.push(Number(repositoryId));
         }
+        // Older records have no delivery timestamp. Creation on a suggestion
+        // marked sent is a conservative lower bound on when it was posted.
+        const sentRecently = {
+            deliveryStatus: 'sent',
+            $or: [
+                { createdAt: { $gte: since.toISOString() } },
+                { createdAt: { $gte: since } },
+            ],
+        };
         return this.mongo.collection('pullRequests').countDocuments(
             {
                 'organizationId': team.organizationId,
                 'repository.id': { $in: ids },
                 'updatedAt': { $gte: since },
                 '$or': [
-                    { 'files.suggestions.deliveryStatus': 'sent' },
-                    { 'prLevelSuggestions.deliveryStatus': 'sent' },
+                    { 'files.suggestions': { $elemMatch: sentRecently } },
+                    { prLevelSuggestions: { $elemMatch: sentRecently } },
                 ],
             },
             { limit: 1, maxTimeMS: MONGO_QUERY_TIMEOUT_MS },
@@ -756,18 +765,20 @@ export class SelfHostedDoctorService {
 
     private async testClone(team: DoctorTeam): Promise<CloneOutcome> {
         const repository = team.repositories[0];
-        const params = await this.codeManagementService.getCloneParams({
-            organizationAndTeamData: {
-                organizationId: team.organizationId,
-                teamId: team.teamId,
-            },
-            repository: {
-                id: repository.id,
-                name: repository.name,
-                fullName: repository.fullName ?? repository.name,
-                defaultBranch: repository.defaultBranch,
-            },
-        });
+        const params = await this.codeManagementService
+            .getCloneParams({
+                organizationAndTeamData: {
+                    organizationId: team.organizationId,
+                    teamId: team.teamId,
+                },
+                repository: {
+                    id: repository.id,
+                    name: repository.name,
+                    fullName: repository.fullName ?? repository.name,
+                    defaultBranch: repository.defaultBranch,
+                },
+            })
+            .catch(() => null);
         if (!params?.url) {
             return {
                 team,
