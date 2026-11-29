@@ -4,6 +4,12 @@ describe("formatModelLabel", () => {
     it("renders no label for an array received in place of a model id", () => {
         expect(formatModelLabel(["gpt-5.4"] as unknown as string)).toBe("");
     });
+
+    it("pairs adjacent version numbers without merging a third number", () => {
+        expect(formatModelLabel("claude-sonnet-4-6-2")).toBe(
+            "Claude Sonnet 4.6 2",
+        );
+    });
 });
 
 describe("modelLabeler", () => {

@@ -53,19 +53,20 @@ export function formatModelLabel(id: string): string {
     }
     // Anthropic spells a version with hyphens (`claude-sonnet-4-6`): two bare
     // numbers side by side are one dotted version, "4.6", not two words.
-    const words = tokens.reduce<string[]>((acc, tok) => {
-        const prev = acc[acc.length - 1];
+    const words: string[] = [];
+    for (const tok of tokens) {
+        const prev = words.at(-1);
         if (
             prev !== undefined &&
             /^\d{1,2}$/.test(prev) &&
             /^\d{1,2}$/.test(tok)
         ) {
-            acc[acc.length - 1] = `${prev}.${tok}`;
+            words.pop();
+            words.push(`${prev}.${tok}`);
         } else {
-            acc.push(tok);
+            words.push(tok);
         }
-        return acc;
-    }, []);
+    }
     return words
         .map((tok) => tok.replace(/^([kv]?\d+)p(\d+)$/i, "$1.$2"))
         .map((tok) =>
