@@ -80,6 +80,16 @@ describe('review settings catalog', () => {
         ).toThrow(/2000/);
     });
 
+    it.each([
+        'reviewMode',
+        'riskReviewRouting.noRisk',
+        'riskReviewRouting.riskFound',
+    ])('accepts Ultra for %s', (key) => {
+        expect(
+            parseReviewSettingValue(resolveReviewSetting(key), 'ultra'),
+        ).toBe('ultra');
+    });
+
     it('takes a list as comma-separated text or a JSON array', () => {
         const list = resolveReviewSetting('baseBranches');
         expect(parseReviewSettingValue(list, 'main, develop')).toEqual([

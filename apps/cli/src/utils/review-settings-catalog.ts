@@ -28,7 +28,7 @@ export interface ReviewSettingDefinition {
 }
 
 const SEVERITIES = ['low', 'medium', 'high', 'critical'] as const;
-const REVIEW_MODES = ['balanced', 'heavy'] as const;
+const REVIEW_MODES = ['balanced', 'heavy', 'ultra'] as const;
 
 /**
  * Every setting the Settings > Code Review pages edit, keyed by its path in
