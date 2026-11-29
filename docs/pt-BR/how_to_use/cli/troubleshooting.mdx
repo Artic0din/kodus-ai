@@ -111,7 +111,7 @@ kodus review --verbose    # or any command with --verbose
   </Accordion>
 
   <Accordion title="HTTPS obrigatório para URL da API">
-    O CLI rejeita URLs de API que não sejam HTTPS, exceto `localhost` e `127.0.0.1`, imprime "Security Error: API URL must use HTTPS protocol" e volta para `https://api.kodus.io`. Providencie um certificado TLS válido para a sua instância self-hosted, ou use `http://localhost:<port>` para desenvolvimento local.
+    O CLI encerra antes de chamar a API se a URL configurada for inválida ou usar HTTP fora de `localhost` e `127.0.0.1`. Configure uma URL HTTPS com um certificado confiável ou use `http://localhost:<port>` no desenvolvimento local.
   </Accordion>
 
   <Accordion title="O hook de pre-push não está sendo executado">

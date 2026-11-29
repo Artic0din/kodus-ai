@@ -100,6 +100,8 @@ API_MG_DB_PRODUCTION_CONFIG=''                # Additional production settings
 API_DATABASE_DISABLE_SSL=true                 # disable SSL for local DBs
 ```
 
+既存環境をアップグレードする場合は、例の値をコピーする前に現在の `API_MG_DB_DATABASE` を確認し、同じデータベース名を維持してください。変更する場合は先にデータを移行してください。
+
 <Tip>
   バンドルされたデータベースの場合は、`API_PG_DB_PASSWORD` と `API_MG_DB_PASSWORD` を空のままにして `./scripts/generate-secrets.sh` を 1 回実行して生成するか、独自の値を設定します。外部のデータベースの場合は、既存のデータベースのパスワードを使用してください。
 </Tip>

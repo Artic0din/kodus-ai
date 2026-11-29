@@ -72,7 +72,7 @@ curl -fsSL https://review-skill.com/install | bash
     kodus review --prompt-only --fail-on error
     ```
 
-    `--fail-on error` を指定すると、エラーレベル以上の問題が残っている間、コマンドは終了コード 1 で終了します。レビューがクリーンになると `NO_ISSUES_FOUND` が出力されて終了コード 0 で終了し、エージェントは次に進みます。
+    `--fail-on error` を指定すると、エラーレベル以上の問題が残っている間、コマンドは終了コード 1 で終了します。警告だけの場合も終了コードは 0 です。指摘をすべて解消するループでは、`NO_ISSUES_FOUND` を確認してから次に進んでください。
   </Step>
   <Step title="エージェントがコミットしてプッシュする">
     レビューがクリーンになったら、エージェントはコミットしてプッシュします。オプションで、手動でプッシュする場合のセーフティネットとして、pre-push フックをインストールできます（`kodus hook install`）。

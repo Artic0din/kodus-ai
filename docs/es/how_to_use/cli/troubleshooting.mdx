@@ -111,7 +111,7 @@ kodus review --verbose    # or any command with --verbose
   </Accordion>
 
   <Accordion title="Se requiere HTTPS para la URL de la API">
-    El CLI rechaza las URLs de API no-HTTPS para todo excepto `localhost` y `127.0.0.1`, imprime "Security Error: API URL must use HTTPS protocol" y vuelve a `https://api.kodus.io`. Si aparece el aviso de que se usará la URL predeterminada, detente antes de ejecutar cualquier comando que llame a la API, incluidas las sesiones de CI con claves de equipo o credenciales de Cloudflare Access. Verifica primero la URL corregida. Provisiona un certificado TLS válido para tu instancia auto-alojada, o usa `http://localhost:<port>` para el desarrollo local.
+    Si la URL configurada no es válida o usa HTTP fuera de `localhost` y `127.0.0.1`, el CLI se detiene antes de llamar a la API. Configura una URL HTTPS con un certificado de confianza o usa `http://localhost:<port>` para el desarrollo local.
   </Accordion>
 
   <Accordion title="El hook pre-push no se está ejecutando">

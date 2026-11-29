@@ -136,6 +136,12 @@ helm dependency build
 helm upgrade kodus . -n kodus -f kodus-values.yaml
 ```
 
+OpenShift では、インストール時と同じ値のオーバーレイを使います。
+
+```bash
+helm upgrade kodus . -n kodus -f values-openshift.yaml -f kodus-values.yaml
+```
+
 アップグレード前にデータベースをバックアップし、Secret を保管します。Helm のロールバックでは以前のデプロイが復元されます。データベースのマイグレーションには別途復旧手順が必要です。
 
 ## 検証

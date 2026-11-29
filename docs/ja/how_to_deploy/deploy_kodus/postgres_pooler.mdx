@@ -42,20 +42,13 @@ transaction モードで直接接続が必要な理由:
 ```ini
 [pgbouncer]
 pool_mode = transaction
-; Kodus sets these two limits on each connection (PgBouncer 1.26 or later).
-; Without this line PgBouncer refuses every Kodus connection with
-; "unsupported startup parameter: statement_timeout".
-track_extra_parameters = statement_timeout,idle_in_transaction_session_timeout
 ; Each Kodus process opens its own pool (api 30, webhooks 30, worker 60
 ; by default, plus up to 6 for internal events). Budget for every replica.
 max_client_conn = 1000
 default_pool_size = 40
 ```
 
-プーラーがこれらのパラメーターを追跡できない場合(古い PgBouncer や設定できない
-マネージドプーラー)は、Kodus 側で無効にし、データベースのロールに同等の制限を設定します:
-
-標準の PostgreSQL は両方の設定を `ParameterStatus` で通知しません。新しい PgBouncer では接続開始時の値を適用できます。プール経由の `SHOW` で両方を確認できない場合は、以下のデータベースロールの設定を使ってください。
+標準の PostgreSQL は両方のタイムアウトを `ParameterStatus` で通知しません。プーラーを経由する接続では、Kodus の接続開始時のパラメーターを無効にし、代わりにデータベースのロールで設定してください。
 
 ```bash
 DB_STATEMENT_TIMEOUT_MS=0
@@ -66,6 +59,8 @@ DB_IDLE_IN_TRANSACTION_TIMEOUT_MS=0
 ALTER ROLE kodusdev IN DATABASE kodus_db SET statement_timeout = '30s';
 ALTER ROLE kodusdev IN DATABASE kodus_db SET idle_in_transaction_session_timeout = '60s';
 ```
+
+PgBouncer 1.26 以降では、通知されない接続開始時の設定を `track_extra_parameters` に指定できます。この構成を選ぶ場合は、プール経由の `SHOW` で両方の値を確認してください。その後の `SET` による変更は追跡されません。
 
 ## Kodus の設定
 
@@ -175,7 +170,7 @@ PostgreSQL とプーラーがすでに稼働しているなら、Docker Compose 
 | プールモード `statement` | 非対応です。Kodus は複数の文からなるトランザクションを実行します |
 | プーラーがデータベースを別名で公開している、または Kodus が別ユーザーで接続する | 直接接続のホスト形式は `API_PG_DB_DATABASE` と `API_PG_DB_USERNAME` を再利用しますが、それらは PostgreSQL 上に存在しません。実際の値で `DATABASE_DIRECT_URL` を設定してください |
 | Kodus からプーラーには届くが PostgreSQL には届かない | 同じ PgBouncer に session モードのエントリーを追加し、直接接続として使います（下記） |
-| PgBouncer が 1.20 より古い、または `track_extra_parameters` を設定できないマネージドプーラー | 2 つのタイムアウトを `0` にし、データベースのロールに設定します（上記） |
+| PgBouncer が 1.26 より古い、または `track_extra_parameters` を設定できないマネージドプーラー | 2 つのタイムアウトを `0` にし、データベースのロールに設定します（上記） |
 | プーラーと PostgreSQL で TLS が異なる | `DATABASE_DIRECT_URL` で直接接続に専用の `sslmode` を指定します（下記） |
 
 **プーラーにしか届かない場合。** PgBouncer では transaction モードのエントリーと並べて
@@ -197,10 +192,8 @@ DATABASE_DIRECT_URL=postgres://kodusdev:...@pgbouncer.internal:6432/kodus_sessio
 
 **TLS。** `API_DATABASE_DISABLE_SSL` はすべての接続に適用されます。プーラーが平文の TCP で
 PostgreSQL が TLS 必須（またはその逆）の場合は、プーラー経由の設定はそのままにして
-`DATABASE_DIRECT_URL` に `sslmode` を入れてください。その接続では URL の `sslmode` が優先されます。
-Kodus の PostgreSQL ドライバーは `sslmode=require` と `sslmode=prefer` を `verify-full` として
-扱うため、サーバー証明書の検証が通る必要があります（CA は `NODE_EXTRA_CA_CERTS` で追加）。
-証明書を検証せずに暗号化するには `sslmode=no-verify`、平文の TCP には `sslmode=disable` を使います。
+`DATABASE_DIRECT_URL` に `sslmode` を指定してください。その接続には URL の設定が優先されます。
+TLS で証明書とホスト名を検証するには `sslmode=verify-full` を使います。プライベート CA は `NODE_EXTRA_CA_CERTS` で追加し、証明書と一致するホスト名を使ってください。意図的に暗号化しない接続に限り `sslmode=disable` を使います。
 
 **Helm チャート。** `external` モードでは、直接接続の文字列を
 `postgres.external.existingSecret` の Secret に入れ、そのキーを

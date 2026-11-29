@@ -100,6 +100,8 @@ API_MG_DB_PRODUCTION_CONFIG=''                # Additional production settings
 API_DATABASE_DISABLE_SSL=true                 # disable SSL for local DBs
 ```
 
+Em uma instalação existente, preserve o nome atual do banco em `API_MG_DB_DATABASE` ao atualizar a configuração. Migre os dados primeiro se quiser alterar o nome.
+
 <Tip>
   Para bancos de dados embutidos, deixe `API_PG_DB_PASSWORD` e `API_MG_DB_PASSWORD` em branco e rode `./scripts/generate-secrets.sh` uma única vez para gerá-las, ou defina as suas. Para bancos de dados externos, use a senha do banco de dados existente.
 </Tip>

@@ -46,17 +46,13 @@ Why the direct connection matters in transaction mode:
 ```ini
 [pgbouncer]
 pool_mode = transaction
-; Use PgBouncer 1.26 or later to track these unreported startup settings.
-; Without this line PgBouncer refuses every Kodus connection with
-; "unsupported startup parameter: statement_timeout".
-track_extra_parameters = statement_timeout,idle_in_transaction_session_timeout
 ; Each Kodus process opens its own pool (api 30, webhooks 30, worker 60
 ; by default, plus up to 6 for internal events). Budget for every replica.
 max_client_conn = 1000
 default_pool_size = 40
 ```
 
-Standard PostgreSQL does not report these settings in `ParameterStatus`. Recent PgBouncer releases can apply the startup values, but cannot track later changes made with `SET`. If you use an older or managed pooler, or cannot confirm both values with `SHOW` through the pooler, turn them off on the Kodus side and set equivalent limits on the database role instead:
+Stock PostgreSQL does not report these timeouts through `ParameterStatus`. Set them on the database role, and disable the Kodus startup parameters for the pooled connection:
 
 ```bash
 DB_STATEMENT_TIMEOUT_MS=0
@@ -67,6 +63,8 @@ DB_IDLE_IN_TRANSACTION_TIMEOUT_MS=0
 ALTER ROLE kodusdev IN DATABASE kodus_db SET statement_timeout = '30s';
 ALTER ROLE kodusdev IN DATABASE kodus_db SET idle_in_transaction_session_timeout = '60s';
 ```
+
+PgBouncer 1.26 or later can apply unreported startup settings when you list them in `track_extra_parameters`. Before opting into that setup, verify both values with `SHOW` through the pooler. This does not track later changes via `SET`.
 
 ## Configure Kodus
 
@@ -200,12 +198,8 @@ DATABASE_DIRECT_URL=postgres://kodusdev:...@pgbouncer.internal:6432/kodus_sessio
 
 **TLS.** `API_DATABASE_DISABLE_SSL` applies to every connection, so when the
 pooler speaks plain TCP and PostgreSQL requires TLS (or the other way round),
-keep the pooled settings as they are and put `sslmode` in
-`DATABASE_DIRECT_URL`; the URL's `sslmode` wins for that connection. The
-PostgreSQL driver in Kodus reads `sslmode=require` and `sslmode=prefer` as
-`verify-full`, so the server certificate must validate (add your CA with
-`NODE_EXTRA_CA_CERTS`). Use `sslmode=no-verify` to encrypt without checking
-the certificate, and `sslmode=disable` for plain TCP.
+keep the pooled settings as they are and put `sslmode` in `DATABASE_DIRECT_URL`. The URL setting takes precedence for that connection.
+Use `sslmode=verify-full` for TLS with certificate and hostname checks. Use `NODE_EXTRA_CA_CERTS` to trust a private CA and use a hostname that matches the certificate. Use `sslmode=disable` only for an intentionally unencrypted connection.
 
 **Helm chart.** In `external` mode, put the direct connection string in the
 Secret named by `postgres.external.existingSecret` and set

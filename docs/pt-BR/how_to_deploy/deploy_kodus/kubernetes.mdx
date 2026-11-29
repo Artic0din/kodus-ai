@@ -135,6 +135,12 @@ helm dependency build
 helm upgrade kodus . -n kodus -f kodus-values.yaml
 ```
 
+No OpenShift, inclua o mesmo overlay de valores usado na instalação.
+
+```bash
+helm upgrade kodus . -n kodus -f values-openshift.yaml -f kodus-values.yaml
+```
+
 Faça backup dos bancos e preserve os Secrets antes do upgrade. O rollback do Helm restaura a implantação anterior. As migrações do banco exigem um processo próprio de recuperação.
 
 ## Verificação
