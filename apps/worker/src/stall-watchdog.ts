@@ -176,6 +176,7 @@ export function stallWatchdogThread(): void {
     // never mixes the two.
     let stall: {
         start: number;
+        startedAt: number;
         captures: number;
         endedMs?: number;
         recoveryPending?: boolean;
@@ -200,8 +201,9 @@ export function stallWatchdogThread(): void {
     // it starts (the task replacing a stalled worker would close that
     // worker's incident within a second), and a task that sent /fail waits a
     // full interval before pinging healthy again.
-    let lastPing = Date.now();
-    let lastWarnPing = Date.now();
+    const monotonicMs = () => Number(process.hrtime.bigint() / 1_000_000n);
+    let lastPing = monotonicMs();
+    let lastWarnPing = lastPing;
 
     const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -664,7 +666,7 @@ export function stallWatchdogThread(): void {
     function alert(s: StallRecord, stalledMs: number, place: AlertPlace) {
         if (s.alerted) return;
         s.alerted = true;
-        lastPing = Date.now();
+        lastPing = monotonicMs();
         void heartbeat(
             cfg.heartbeatUrl,
             '/fail',
@@ -676,7 +678,7 @@ export function stallWatchdogThread(): void {
     function warn(s: StallRecord, stalledMs: number, place: AlertPlace) {
         if (s.warned || !cfg.warnHeartbeatUrl) return;
         s.warned = true;
-        lastWarnPing = Date.now();
+        lastWarnPing = monotonicMs();
         void heartbeat(
             cfg.warnHeartbeatUrl,
             '/fail',
@@ -701,7 +703,7 @@ export function stallWatchdogThread(): void {
                 level,
                 ...cfg.identity,
                 stalledMs,
-                startedAt: s.start,
+                startedAt: s.startedAt,
                 recovered: s.endedMs !== undefined,
                 location: place.where,
                 stackUnavailable: place.stackUnavailable,
@@ -763,7 +765,7 @@ export function stallWatchdogThread(): void {
         } = r;
         // A stall that ended during the capture keeps its real length, not
         // the capture's.
-        const stalledMs = s.endedMs ?? Date.now() - s.start;
+        const stalledMs = s.endedMs ?? monotonicMs() - s.start;
         const where = describe(stack, hottest, stackUnavailable, error);
         emit(
             'error',
@@ -771,7 +773,7 @@ export function stallWatchdogThread(): void {
             {
                 kind: 'stall',
                 stalledMs,
-                startedAt: s.start,
+                startedAt: s.startedAt,
                 capture: n,
                 stack,
                 hottest,
@@ -802,7 +804,7 @@ export function stallWatchdogThread(): void {
     }
 
     setInterval(() => {
-        const now = Date.now();
+        const now = monotonicMs();
         const tick = Atomics.load(lastTick, 0);
         const lag = now - Number(tick);
 
@@ -824,13 +826,18 @@ export function stallWatchdogThread(): void {
                         stack: null,
                         stackUnavailable: 'not-captured',
                     });
-                emitRecovered(s.endedMs, s.start);
+                emitRecovered(s.endedMs, s.startedAt);
             }
         }
 
         if (lag >= cfg.thresholdMs) {
             if (stall === null) {
-                stall = { start: now - lag, captures: 0, activity };
+                stall = {
+                    start: Number(tick),
+                    startedAt: Date.now() - lag,
+                    captures: 0,
+                    activity,
+                };
             }
             const s = stall;
             const due = cfg.thresholdMs + s.captures * cfg.recaptureMs;
@@ -866,8 +873,8 @@ export function stallWatchdogThread(): void {
                         if (s.recoveryPending) {
                             s.recoveryPending = false;
                             emitRecovered(
-                                s.endedMs ?? Date.now() - s.start,
-                                s.start,
+                                s.endedMs ?? monotonicMs() - s.start,
+                                s.startedAt,
                             );
                         }
                     });
@@ -937,7 +944,8 @@ export function startStallWatchdog(
 
     const sab = new SharedArrayBuffer(8);
     const lastTick = new BigInt64Array(sab);
-    const tick = () => Atomics.store(lastTick, 0, BigInt(Date.now()));
+    const tick = () =>
+        Atomics.store(lastTick, 0, process.hrtime.bigint() / 1_000_000n);
     tick();
     const ticker = setInterval(tick, cfg.tickIntervalMs);
     ticker.unref();

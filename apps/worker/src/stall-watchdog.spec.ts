@@ -117,6 +117,28 @@ describe('startStallWatchdog (real worker thread)', () => {
         );
     }
 
+    it('does not turn a wall-clock correction into a stall', async () => {
+        const reports: StallReport[] = [];
+        start(reports);
+        await settle(200);
+        await arm();
+        const originalNow = Date.now;
+        const before = seen.length;
+        const wallClock = jest
+            .spyOn(Date, 'now')
+            .mockImplementation(() => originalNow() - 60_000);
+        try {
+            await settle(1_200);
+        } finally {
+            wallClock.mockRestore();
+        }
+        await settle(500);
+
+        expect(
+            seen.slice(before).filter(({ r }) => r.kind === 'stall'),
+        ).toEqual([]);
+    });
+
     it('names the function the main thread is stuck in, then resumes it', async () => {
         const reports: StallReport[] = [];
         start(reports);
