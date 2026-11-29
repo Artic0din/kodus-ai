@@ -74,6 +74,27 @@ describe("applyRiskRule", () => {
         ]);
     });
 
+    it("preserves a cleared filter and inherits unchanged defaults", () => {
+        const base = {
+            ...defaults[0],
+            includedFiles: ["src/**"],
+            excludedFiles: ["test/**"],
+        };
+        const overrides = applyRiskRule([base], [], {
+            ...base,
+            includedFiles: [],
+        });
+
+        expect(overrides).toEqual([
+            { id: base.id, enabled: true, includedFiles: [] },
+        ]);
+        expect(riskRuleRows([base], overrides)[0]).toMatchObject({
+            includedFiles: [],
+            excludedFiles: ["test/**"],
+            edited: true,
+        });
+    });
+
     it("removes a default the team left as Kodus ships it", () => {
         expect(
             applyRiskRule(

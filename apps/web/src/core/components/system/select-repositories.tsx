@@ -222,8 +222,9 @@ export const SelectRepositories = (props: {
 
             <PopoverContent
                 collisionPadding={8}
-                className="max-h-[min(300px,var(--radix-popover-content-available-height))] w-[var(--radix-popper-anchor-width)] p-0">
+                className="flex max-h-[min(300px,var(--radix-popover-content-available-height))] w-[var(--radix-popper-anchor-width)] flex-col overflow-hidden p-0">
                 <Command
+                    className="h-auto min-h-0"
                     filter={(value, search) => {
                         const repository = sortedRepositories.find(
                             (r) => r.id === value,
@@ -296,7 +297,7 @@ export const SelectRepositories = (props: {
                             commandListRef.current =
                                 node as HTMLDivElement | null;
                         }}
-                        className="max-h-56 overflow-y-auto">
+                        className="max-h-56 min-h-0 flex-1 overflow-y-auto">
                         <CommandEmpty>No repository found.</CommandEmpty>
 
                         {isError && (
