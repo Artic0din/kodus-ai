@@ -10,6 +10,10 @@ ignorePaths:
     - '.env'
     - '**/*.json'
     - 'evals/**/fixtures/**'
+    - 'docs/es/**'
+    - 'docs/ja/**'
+    - 'docs/pt-BR/**'
+    - 'docs/zh/**'
 baseBranches: []
 reviewOptions:
     security: true

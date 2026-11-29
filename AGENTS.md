@@ -81,5 +81,14 @@ Everything runs via Docker (`docker-compose.dev.yml`):
 
 ## PRs and comments
 
+- Compare the behavior at the PR base and head before acting on a review finding.
+  Make the smallest fix for behavior the PR introduced or changed.
+  For an out-of-scope finding, reply with the evidence, resolve the thread, and leave the code as it is.
+  File an issue if the out-of-scope finding is a real defect.
+- React with a thumbs-up or thumbs-down on every review comment.
+  Reply on each review thread individually and watch for review on the fix.
+  Never push fixes silently.
+  Limit a PR to three review-fix rounds.
+
 - A PR description fits in 20 lines: what changed, why, how it was verified, with links. An issue comment fits in 25 lines. Design comments carry a Mermaid diagram when the change crosses stages or services.
 - No preamble, no restatement of the task, no closing summary. Cite `path/file.ts:line` instead of pasting code. Delete every sentence that does not change what the reader will do next.
