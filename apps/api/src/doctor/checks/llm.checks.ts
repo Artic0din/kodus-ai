@@ -6,6 +6,7 @@ import {
 import { LLM_TASK, type LlmTask } from '@libs/llm/llm-tasks';
 import { LLM } from '@libs/llm/llm';
 import { resolveContextWindow } from '@libs/llm/model-context-window';
+import { shouldFailoverToNextModel } from '@libs/llm/model-failover';
 import { resolveTaskSlot } from '@libs/llm/resolve-task-model';
 import { redactSecrets } from '@libs/llm/review-error-diagnostics';
 import { validateModelTuning } from '@libs/llm/validate-model-tuning';
@@ -238,7 +239,7 @@ export function llmCheck(deps: LlmDeps): DoctorCheck {
                         outcome = { kind: 'ok' };
                     } catch (error) {
                         const fallback = slot?.fallback;
-                        if (!fallback) {
+                        if (!fallback || !shouldFailoverToNextModel(error)) {
                             outcome = {
                                 kind: 'failed',
                                 error: errorText(error),

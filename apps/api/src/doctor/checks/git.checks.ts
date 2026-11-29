@@ -67,7 +67,7 @@ export interface GitDeps {
      * Proof the provider delivers: a hook the token cannot list (or an
      * organization/group hook) is still fine when events arrive for the repo.
      */
-    deliveredEvents?(team: DoctorTeam): Promise<DeliveredEvents>;
+    deliveredEvents?(platform: string): Promise<DeliveredEvents>;
     /**
      * Comments Kody posted on the repository in the window: proof the token
      * can write when the provider does not report its permission.
@@ -116,6 +116,24 @@ export function gitAccessCheck(deps: GitDeps): DoctorCheck {
             const results: DoctorResult[] = [];
             const now = deps.now ?? Date.now;
             const deadline = now() + GIT_BUDGET_MS;
+            const deliveredByPlatform = new Map<
+                string,
+                Promise<DeliveredEvents | null>
+            >();
+            const deliveryFor = (platform: string) => {
+                if (!deps.deliveredEvents) return Promise.resolve(NO_EVENTS);
+                const existing = deliveredByPlatform.get(platform);
+                if (existing) return existing;
+                const remaining = deadline - now();
+                if (remaining <= 0) return Promise.resolve(null);
+                const pending = withCeiling(
+                    deps.deliveredEvents(platform).catch(() => null),
+                    remaining,
+                    null,
+                );
+                deliveredByPlatform.set(platform, pending);
+                return pending;
+            };
 
             for (const team of reviewableTeams(ctx)) {
                 const scope = teamScope(team);
@@ -146,9 +164,7 @@ export function gitAccessCheck(deps: GitDeps): DoctorCheck {
                     ),
                     // null: the events could not be read, which says nothing
                     // about whether any arrived.
-                    deps.deliveredEvents
-                        ? deps.deliveredEvents(team).catch(() => null)
-                        : Promise.resolve(NO_EVENTS),
+                    deliveryFor(team.platform!),
                 ]);
                 const cut = done
                     .filter(({ result }) => (result as ProbeResult).timedOut)
@@ -224,7 +240,7 @@ export function gitAccessCheck(deps: GitDeps): DoctorCheck {
                             : hookMissing
                         ).push(repo.name);
                     } else if (d.hook === 'app-level') {
-                        if (!delivered!.platformEvents) {
+                        if (!deliveredHere) {
                             appSilent.push(repo.name);
                         }
                     } else if (d.hook === 'unknown' && !deliveredHere) {
@@ -363,7 +379,12 @@ export function gitAccessCheck(deps: GitDeps): DoctorCheck {
                         check: 'git.webhook',
                         status: 'unknown',
                         scope,
-                        title: `The GitHub App delivered no event to Kodus in the last ${RECENT_DAYS} days.`,
+                        title: `The GitHub App delivered no event to Kodus for ${names(appSilent)} in the last ${RECENT_DAYS} days.`,
+                        ...(delivered?.platformEvents
+                            ? {
+                                  impact: 'Other GitHub repositories delivered events during this period.',
+                              }
+                            : {}),
                         fix: `Fine if no pull request was opened. Otherwise check the app's webhook URL (${webhookUrl}) and its "Recent deliveries" in GitHub > Settings > Developer settings > GitHub Apps.`,
                         blocking: true,
                     });
@@ -459,15 +480,15 @@ export function gitAccessCheck(deps: GitDeps): DoctorCheck {
 
 /**
  * How the webhook address answered the doctor's empty POST. Only the webhooks
- * service drops it with "Webhook ignored"; Azure Repos checks the URL token
- * first, so its probe carries a fresh one and expects the empty-payload 400.
+ * service drops it with "Webhook ignored". Azure Repos checks authentication
+ * first, so an unauthorized response only establishes connectivity.
  */
 export function judgeWebhookAnswer(
     platform: string,
     answer: WebhookAnswer,
 ):
     | 'kodus'
-    | 'token-rejected'
+    | 'azure-auth-unverified'
     | 'not-a-webhook-route'
     | 'upstream-down'
     | 'other' {
@@ -477,7 +498,7 @@ export function judgeWebhookAnswer(
             return 'kodus';
         }
         if (answer.status === 403 && body.includes('Unauthorized')) {
-            return 'token-rejected';
+            return 'azure-auth-unverified';
         }
     } else if (answer.status === 200 && body.startsWith('Webhook ignored')) {
         return 'kodus';
@@ -579,13 +600,13 @@ export function webhookUrlCheck(deps: WebhookDeps): DoctorCheck {
                         status: 'ok',
                         title: `The ${platform} webhook address reaches the Kodus webhooks service (no ${platform} event in the last ${RECENT_DAYS} days yet).`,
                     });
-                } else if (verdict === 'token-rejected') {
+                } else if (verdict === 'azure-auth-unverified') {
                     results.push({
                         check: 'git.webhook_url',
-                        status: 'fail',
-                        title: `The webhooks service rejects the ${platform} webhook token this API creates (${answered}).`,
-                        impact: `Every ${platform} event is refused with HTTP 403, so nothing is reviewed.`,
-                        fix: 'Give api and webhooks the same CODE_MANAGEMENT_SECRET and CODE_MANAGEMENT_WEBHOOK_TOKEN, restart both, then deselect and reselect the repositories in Settings > Git.',
+                        status: 'unknown',
+                        title: `The ${platform} webhook address answered, but this probe does not verify delivery authentication.`,
+                        fix: 'Check "Recent deliveries" for the webhook in Azure Repos to confirm real events are accepted.',
+                        blocking: true,
                     });
                 } else if (verdict === 'not-a-webhook-route') {
                     results.push({

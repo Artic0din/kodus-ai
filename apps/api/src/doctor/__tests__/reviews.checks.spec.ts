@@ -224,6 +224,19 @@ describe('recent reviews (#2066)', () => {
             errorMessage: message,
         });
 
+        it('degrades when execution errors and operational skips cross the threshold together', async () => {
+            const results = await recentReviewsCheck(deps({
+                list: [
+                    ...runs(17),
+                    ...runs(2, () => ({ ...full(), status: 'error' })),
+                    skippedFor('Unable to load or resolve the review configuration.')(),
+                ],
+            })).run(ctx());
+
+            expect(line(results, 'reviews.failed')?.status).toBe('warn');
+            expect(line(results, 'reviews.not_run')?.status).toBe('warn');
+        });
+
         it('a Git rate limit on every pull request is a failure, not "your settings"', async () => {
             const results = await recentReviewsCheck(
                 deps({

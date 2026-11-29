@@ -1,10 +1,6 @@
 jest.mock('@libs/core/log/logger', () => ({
     createLogger: () => ({ log: jest.fn(), warn: jest.fn(), error: jest.fn() }),
 }));
-jest.mock('@libs/common/utils/webhooks/webhookTokenCrypto', () => ({
-    generateWebhookToken: () => 'a1b2c3:planted+token/value',
-    validateWebhookToken: () => true,
-}));
 
 import { probeWebhookUrl } from '../self-hosted-doctor.service';
 
@@ -34,21 +30,38 @@ describe('probeWebhookUrl', () => {
         expect(Object.keys(init.headers)).not.toContain('x-github-event');
     });
 
-    it('never returns the Azure token it minted, raw or URL-encoded', async () => {
-        const token = 'a1b2c3:planted+token/value';
-        global.fetch = answering(
-            403,
-            `Blocked: /azure-repos/webhook?token=${encodeURIComponent(token)} (raw ${token})`,
-        );
+    it('sends no Azure credential, even when the configured URL contains one', async () => {
+        global.fetch = answering(403, 'Unauthorized');
         const answer = await probeWebhookUrl(
-            'https://api.acme.dev/azure-repos/webhook',
+            'https://api.acme.dev/azure-repos/webhook?token=test-value&route=webhook',
             'AZURE_REPOS',
         );
 
         const [url] = (global.fetch as jest.Mock).mock.calls[0];
-        expect(new URL(url).searchParams.get('token')).toBe(token);
-        expect(answer.body).not.toContain(token);
-        expect(answer.body).not.toContain(encodeURIComponent(token));
-        expect(answer.body).toContain('<redacted>');
+        expect(new URL(url).searchParams.get('token')).toBeNull();
+        expect(new URL(url).searchParams.get('route')).toBe('webhook');
+        expect(answer.status).toBe(403);
+    });
+
+    it('cancels a large response after reading a bounded preview', async () => {
+        const cancel = jest.fn();
+        let chunks = 0;
+        const stream = new ReadableStream<Uint8Array>({
+            pull(controller) {
+                controller.enqueue(new Uint8Array(4096).fill(65));
+                if (++chunks === 4) controller.close();
+            },
+            cancel,
+        });
+        global.fetch = jest.fn(async () => new Response(stream));
+
+        const answer = await probeWebhookUrl(
+            'https://api.acme.dev/github/webhook',
+            'GITHUB',
+        );
+
+        expect(answer.body).toBe('A'.repeat(300));
+        expect(cancel).toHaveBeenCalledTimes(1);
+        expect(chunks).toBeLessThan(4);
     });
 });

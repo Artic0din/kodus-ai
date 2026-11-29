@@ -10,6 +10,7 @@ import {
 import { bootEnvCheck, configEnvCheck } from '../checks/env.checks';
 import {
     gitAccessCheck,
+    GIT_BUDGET_MS,
     judgeWebhookAnswer,
     WEBHOOK_EVENTS_CAP,
     webhookUrlCheck,
@@ -722,6 +723,47 @@ describe('doctor checks — each condition in scope, one at a time', () => {
             expect(line?.fix).toContain('GitHub Apps');
         });
 
+        it('checks GitHub App delivery per repository and shares one platform lookup', async () => {
+            const deliveredEvents = jest.fn(async () => ({
+                platformEvents: 2,
+                repositoryIds: new Set(['1']),
+            }));
+            const results = await gitAccessCheck({
+                ...healthyGit({ hook: 'app-level' }),
+                deliveredEvents,
+            }).run(ctx({
+                teams: [
+                    team(),
+                    team({ teamId: 'team-2', repositories: [{ id: '2', name: 'web' }] }),
+                ],
+            }));
+
+            expect(deliveredEvents).toHaveBeenCalledTimes(1);
+            expect(results).toContainEqual(expect.objectContaining({
+                check: 'git.webhook',
+                status: 'unknown',
+                title: expect.stringContaining('web'),
+            }));
+        });
+
+        it('reports a completed Git failure when delivery evidence stalls', async () => {
+            jest.useFakeTimers();
+            try {
+                const run = gitAccessCheck({
+                    ...healthyGit({ read: 'denied' }),
+                    deliveredEvents: () => new Promise(() => undefined),
+                }).run(ctx());
+                const report = jest.fn();
+                void run.then(report);
+                await jest.advanceTimersByTimeAsync(GIT_BUDGET_MS);
+                expect(report).toHaveBeenCalledWith(expect.arrayContaining([
+                    expect.objectContaining({ check: 'git.read', status: 'fail' }),
+                ]));
+            } finally {
+                jest.useRealTimers();
+            }
+        });
+
         it('a repository hook the provider no longer accepts (stale token) fails', async () => {
             const results = await gitAccessCheck(
                 healthyGit({ hook: 'stale' }),
@@ -931,7 +973,7 @@ describe('doctor checks — each condition in scope, one at a time', () => {
                 });
             });
 
-            it('Azure Repos: the webhooks service rejecting a token this API minted fails', async () => {
+            it('reports Azure connectivity without claiming to verify delivery authentication', async () => {
                 const env = cleanEnv();
                 env.GLOBAL_AZURE_REPOS_CODE_MANAGEMENT_WEBHOOK =
                     'https://api.acme.dev/azure-repos/webhook';
@@ -943,8 +985,8 @@ describe('doctor checks — each condition in scope, one at a time', () => {
                 const results = await webhookUrlCheck(git).run(
                     ctx({ env, teams: [team({ platform: 'AZURE_REPOS' })] }),
                 );
-                expect(statuses(results)).toEqual(['fail']);
-                expect(results[0].fix).toContain('CODE_MANAGEMENT_SECRET');
+                expect(statuses(results)).toEqual(['unknown']);
+                expect(results[0].fix).toContain('Recent deliveries');
                 expect(git.probe).toHaveBeenCalledWith(
                     'https://api.acme.dev/azure-repos/webhook',
                     'AZURE_REPOS',
@@ -1442,6 +1484,16 @@ describe('doctor checks — each condition in scope, one at a time', () => {
                 });
             });
 
+            it('does not probe the fallback after an error the runtime would not retry', async () => {
+                const deps = llmDeps({
+                    byok: byok({ defaultModelId: 'm-A', fallbackModelId: 'm-B' }),
+                    fail: new Error('[HARD-TIMEOUT] exceeded budget'),
+                });
+                const results = await llmCheck(deps).run(ctx());
+                expect(deps.complete).toHaveBeenCalledTimes(1);
+                expect(results.find((r) => r.check === 'llm.completion')?.status).toBe('fail');
+            });
+
             it('a model routed to Kody Rules that fails degrades, naming what is lost', async () => {
                 const deps = llmDeps({
                     byok: byok({
@@ -1522,8 +1574,8 @@ describe('doctor checks — each condition in scope, one at a time', () => {
                     now: () => clock,
                 };
                 deps.complete.mockImplementation(async () => {
-                    clock = 60_000; // the primary timed out
-                    throw new Error('timeout');
+                    clock = 60_000;
+                    throw new Error('insufficient_quota');
                 });
                 const results = await llmCheck(deps).run(ctx());
                 expect(

@@ -530,6 +530,7 @@ export function recentReviewsCheck(deps: ReviewRunsDeps): DoctorCheck {
                 }
 
                 const failures = errors.length + failedSkips.length;
+                const degraded = isDegraded(failures, attempted);
                 const topCause = () => {
                     const causes = [
                         ...errors.map((r) => ({
@@ -562,9 +563,7 @@ export function recentReviewsCheck(deps: ReviewRunsDeps): DoctorCheck {
                     );
                     results.push({
                         check: 'reviews.failed',
-                        status: isDegraded(errors.length, attempted)
-                            ? 'warn'
-                            : 'info',
+                        status: degraded ? 'warn' : 'info',
                         scope,
                         title: `${errors.length} of ${attempted} reviews in the last ${RECENT_DAYS} days failed.`,
                         impact: 'Those pull requests got no review.',
@@ -580,9 +579,7 @@ export function recentReviewsCheck(deps: ReviewRunsDeps): DoctorCheck {
                     )!.reason;
                     results.push({
                         check: 'reviews.not_run',
-                        status: isDegraded(failedSkips.length, attempted)
-                            ? 'warn'
-                            : 'info',
+                        status: degraded ? 'warn' : 'info',
                         scope,
                         title: `${failedSkips.length} of ${attempted} pull requests in the last ${RECENT_DAYS} days were not reviewed (${breakdown(failedSkips.map((s) => s.reason.label))}).`,
                         impact: 'Those pull requests got no review, although nothing in the settings asked for that.',

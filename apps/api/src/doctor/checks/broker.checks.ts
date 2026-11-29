@@ -85,15 +85,17 @@ export interface BrokerProbe {
     }>;
 }
 
-function bounded(work: Promise<unknown>, ms: number): Promise<void> {
+const PROBE_TIMEOUT = Symbol('broker probe timed out');
+
+function bounded<T>(
+    work: Promise<T>,
+    ms: number,
+): Promise<T | typeof PROBE_TIMEOUT> {
     let timer: NodeJS.Timeout | undefined;
     return Promise.race([
-        work.then(
-            () => undefined,
-            () => undefined,
-        ),
-        new Promise<void>((resolve) => {
-            timer = setTimeout(resolve, ms);
+        work,
+        new Promise<typeof PROBE_TIMEOUT>((resolve) => {
+            timer = setTimeout(() => resolve(PROBE_TIMEOUT), ms);
         }),
     ]).finally(() => clearTimeout(timer));
 }
@@ -107,6 +109,15 @@ export const amqpBrokerProbe: BrokerProbe = {
     async connect(uri: string) {
         const connection = await amqplib.connect(uri, { timeout: 5000 });
         connection.on('error', () => undefined);
+        const transport = connection.connection as amqplib.Connection & {
+            stream?: { destroy(): void };
+        };
+        let destroyed = false;
+        const destroyConnection = () => {
+            if (destroyed) return;
+            destroyed = true;
+            transport.stream?.destroy();
+        };
         let blocked: string | null = null;
         const onBlocked: Array<(reason: string) => void> = [];
         connection.on('blocked', (reason: string) => {
@@ -132,7 +143,10 @@ export const amqpBrokerProbe: BrokerProbe = {
                 }
                 throw error;
             } finally {
-                await bounded(channel.close(), BROKER_CLOSE_TIMEOUT_MS);
+                await bounded(
+                    channel.close().catch(() => undefined),
+                    BROKER_CLOSE_TIMEOUT_MS,
+                );
             }
         };
 
@@ -150,8 +164,10 @@ export const amqpBrokerProbe: BrokerProbe = {
             // An exclusive, server-named queue bound with a key no consumer
             // pattern matches (workflow.jobs.*.<TYPE>): the probe message
             // reaches nobody else, and the queue goes away with the channel.
-            delayedRoundTrip: (exchange, delayMs, waitMs) =>
-                withChannel(
+            delayedRoundTrip: async (exchange, delayMs, waitMs) => {
+                const deadline = Date.now() + waitMs;
+                let observed: DelayedRoundTrip | undefined;
+                const probe = withChannel<DelayedRoundTrip>(
                     async (ch) => {
                         const { queue } = await ch.assertQueue('', {
                             exclusive: true,
@@ -160,17 +176,20 @@ export const amqpBrokerProbe: BrokerProbe = {
                         });
                         const routingKey = `kodus.doctor.probe.${randomUUID()}`;
                         await ch.bindQueue(queue, exchange, routingKey);
+                        const remaining = deadline - Date.now();
+                        if (remaining <= 0) return { outcome: 'lost' };
                         // The broker may have blocked the connection already,
                         // during the checks above: a publish now is swallowed.
                         if (blocked) {
-                            return { outcome: 'blocked', reason: blocked };
+                            observed = { outcome: 'blocked', reason: blocked };
+                            return observed;
                         }
                         let timer: NodeJS.Timeout | undefined;
                         const result = new Promise<DelayedRoundTrip>(
                             (resolve) => {
                                 timer = setTimeout(
                                     () => resolve({ outcome: 'lost' }),
-                                    waitMs,
+                                    remaining,
                                 );
                                 onBlocked.push((reason) =>
                                     resolve({ outcome: 'blocked', reason }),
@@ -191,19 +210,30 @@ export const amqpBrokerProbe: BrokerProbe = {
                             persistent: false,
                         });
                         try {
-                            return await result;
+                            observed = await result;
+                            return observed;
                         } finally {
                             clearTimeout(timer);
                         }
                     },
-                    { outcome: 'lost' } as DelayedRoundTrip,
-                ),
+                    { outcome: 'lost' },
+                );
+                const outcome = await bounded(probe, waitMs);
+                if (outcome !== PROBE_TIMEOUT) return outcome;
+                destroyConnection();
+                // An observed result still counts if only channel close stalled.
+                return observed ?? { outcome: 'lost' };
+            },
             close: async () => {
-                await bounded(connection.close(), BROKER_CLOSE_TIMEOUT_MS);
-                if (blocked) {
-                    // close() never completes on a blocked connection.
-                    (connection as any).connection?.stream?.destroy?.();
-                }
+                if (destroyed) return;
+                const closed = await bounded(
+                    connection.close().then(
+                        () => true,
+                        () => false,
+                    ),
+                    BROKER_CLOSE_TIMEOUT_MS,
+                );
+                if (closed !== true) destroyConnection();
             },
         };
     },
