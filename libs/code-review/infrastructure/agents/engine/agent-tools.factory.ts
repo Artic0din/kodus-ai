@@ -1947,12 +1947,7 @@ fi
     return tools;
 }
 
-/**
- * Argument fields that say which call it was, in a few words. Never the
- * agent's search text (pattern, regex, query, functionName): it can quote a
- * secret or code from the diff, and this summary reaches the stall report
- * and the BetterStack alert.
- */
+/** Known argument names included in stall reports. Values can contain secrets. */
 const ACTIVITY_ARG_KEYS = [
     'path',
     'filePath',
@@ -1976,10 +1971,8 @@ function trackToolActivity(tools: Record<string, any>): void {
         const execute = tool.execute;
         tool.execute = async (args: any, ...rest: unknown[]) => {
             const summary = ACTIVITY_ARG_KEYS.filter(
-                (k) => args?.[k] !== undefined && args?.[k] !== '',
-            )
-                .map((k) => `${k}=${String(args[k]).slice(0, 120)}`)
-                .join(' ');
+                (key) => args != null && Object.hasOwn(args, key),
+            ).join(' ');
             const end = beginToolActivity(name, summary);
             try {
                 return await execute(args, ...rest);
