@@ -4,6 +4,7 @@ import type {
     BusinessValidationResult,
 } from '../business-validation.types';
 import { deriveStatus } from '../judge/validation-verdict';
+import { triedReferences } from '../messages';
 import type { CheckedCommit } from '../render';
 import {
     matchOutOfScope,
@@ -142,7 +143,10 @@ function outlineKey(run: ResultFields): string {
         // comment names the references instead (none could be read, or the
         // one asked for was not found), they are the result; a stored run
         // with no lookups still has them.
-        [...new Set((run.attempts ?? []).map((a) => a.reference))].sort(),
+        (run.outcome === 'task_missing' || run.outcome === 'task_required'
+            ? triedReferences(run.attempts ?? [])
+            : [...new Set((run.attempts ?? []).map((a) => a.reference))]
+        ).sort(),
         !NAMES_REFERENCES.has(run.outcome)
             ? []
             : [

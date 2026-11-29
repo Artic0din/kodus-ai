@@ -103,6 +103,19 @@ describe('sameResult (#2423)', () => {
             ...over,
         }) as any;
 
+    it('compares the tracker named in a missing task result', () => {
+        const missing = (tracker: string) =>
+            run({
+                outcome: 'task_missing',
+                tasks: [],
+                attempts: [
+                    { reference: 'DEMO-10', status: 'not_found', tracker },
+                ],
+            });
+        expect(sameResult(missing('Linear'), missing('Jira'))).toBe(false);
+        expect(sameResult(missing('Jira'), missing('Jira'))).toBe(true);
+    });
+
     it('reads a new push with the same verdict, in other words, as the same result', () => {
         const reworded = run(
             { headSha: 'b'.repeat(40) },

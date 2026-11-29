@@ -105,7 +105,13 @@ Kody reads tasks from ${names}, but no tool that reads one task by its id is pic
  * What was looked for and where, once each. A tracker that couldn't read (no
  * tool picked) never said the task isn't there, so it is left out.
  */
-function triedReferences(attempts: ResolutionAttempt[]): string[] {
+export function triedReferences(
+    attempts: ReadonlyArray<{
+        reference: ResolutionAttempt['reference'];
+        tracker: ResolutionAttempt['tracker'];
+        status: string;
+    }>,
+): string[] {
     return [
         ...new Set(
             attempts

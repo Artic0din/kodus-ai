@@ -261,9 +261,7 @@ describe('carryOver of an accepted out-of-scope change', () => {
         ]);
     });
 
-    // As before this matcher: the judge listing the accepted change twice
-    // shows both as accepted.
-    it('keeps the acceptance on every change with the accepted text', () => {
+    it('keeps the acceptance only on the matching file when the judge repeats the text', () => {
         const file = [{ file: 'src/refunds/cache.ts' }];
         const result = carryOver(
             nowWith([
@@ -276,7 +274,7 @@ describe('carryOver of an accepted out-of-scope change', () => {
         );
         expect(changes(result).map((c) => c.accepted?.by)).toEqual([
             'nina',
-            'nina',
+            undefined,
         ]);
     });
 
@@ -366,14 +364,14 @@ describe('matchOutOfScope', () => {
     });
     const sameCommit = { sameCommit: true };
 
-    it('takes the exact text first, each earlier change once', () => {
+    it('leaves ambiguous matches open even when descriptions and files match', () => {
         expect(
             matchOutOfScope(
                 [change('A', 'x.ts'), change('A', 'x.ts'), change('B')],
                 [change('A', 'x.ts'), change('B'), change('A', 'x.ts')],
                 sameCommit,
             ),
-        ).toEqual([0, 2, 1]);
+        ).toEqual([undefined, undefined, 1]);
     });
 
     it('then a reworded change on the same set of files, in any order', () => {
@@ -947,6 +945,35 @@ describe('carryOver of a regrouped out-of-scope change', () => {
         change: 'Adds a fixture and its loader',
         evidence: [{ file: 'a.json' }, { file: 'b.ts' }],
     };
+
+    it('preserves symbols inside a requirement after removing its leading label', () => {
+        expect(requirementKey('**AC1:** Set feature_flag')).toBe(
+            'set feature_flag',
+        );
+        expect(requirementKey('Set feature_flag')).not.toBe(
+            requirementKey('Set featureflag'),
+        );
+    });
+
+    it('keeps an acceptance with the file it applies to when descriptions match', () => {
+        const changeA = {
+            change: 'Adds a setting',
+            evidence: [{ file: 'a.ts' }],
+        };
+        const changeB = {
+            change: 'Adds a setting',
+            evidence: [{ file: 'b.ts' }],
+        };
+        expect(
+            acceptedOf(
+                carryOver(
+                    check([changeB, changeA]),
+                    run([{ ...changeA, accepted }, changeB]),
+                    { sameCommit: true },
+                ),
+            ),
+        ).toEqual([undefined, 'nina']);
+    });
 
     it('keeps an acceptance on every part of a split, on the same commit', () => {
         expect(

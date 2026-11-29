@@ -66,11 +66,6 @@ function applyPrevious(
             ...(prior.state !== r.state ? { previousState: prior.state } : {}),
         };
     });
-    const acceptedChanges = new Map(
-        before.outOfScope
-            .filter((c) => c.accepted)
-            .map((c) => [requirementKey(c.change), c.accepted!]),
-    );
     const currentChanges = check.verdict.outOfScope ?? [];
     const priorChanges = matchOutOfScope(currentChanges, before.outOfScope, {
         sameCommit,
@@ -81,12 +76,11 @@ function applyPrevious(
     const outOfScope = currentChanges.map((c, i) => {
         const at = priorChanges[i];
         const accepted =
-            acceptedChanges.get(requirementKey(c.change)) ??
-            (at !== undefined
+            at !== undefined
                 ? before.outOfScope[at].accepted
                 : sharedAcceptance(
                       (regrouped[i] ?? []).map((j) => before.outOfScope[j]),
-                  ));
+                  );
         return accepted ? { ...c, accepted } : c;
     });
     const verdict: ValidationResult = {
@@ -182,18 +176,42 @@ export function matchOutOfScope(
 ): Array<number | undefined> {
     const taken = new Set<number>();
     const result: Array<number | undefined> = now.map(() => undefined);
-    const byKey = new Map<string, number[]>();
-    before.forEach((c, j) => {
-        const key = requirementKey(c.change);
-        byKey.set(key, [...(byKey.get(key) ?? []), j]);
-    });
-    now.forEach((c, i) => {
-        const exact = byKey.get(requirementKey(c.change))?.shift();
-        if (exact !== undefined) {
-            taken.add(exact);
-            result[i] = exact;
+    const byText = (changes: readonly OutOfScopeChange[]) => {
+        const keys = new Map<string, number[]>();
+        changes.forEach((change, index) => {
+            const key = requirementKey(change.change);
+            const positions = keys.get(key);
+            if (positions) positions.push(index);
+            else keys.set(key, [index]);
+        });
+        return keys;
+    };
+    const priorKeys = byText(before);
+    for (const [key, current] of byText(now)) {
+        const prior = priorKeys.get(key);
+        if (!prior?.length) continue;
+        if (current.length === 1 && prior.length === 1) {
+            result[current[0]] = prior[0];
+            taken.add(prior[0]);
+            continue;
         }
-    });
+        const filesInCurrent = current.map((index) => citedFiles(now[index]));
+        const filesInPrior = prior.map((index) => citedFiles(before[index]));
+        current.forEach((index, position) => {
+            const files = filesInCurrent[position];
+            const earlier = filesInPrior.indexOf(files);
+            if (
+                !files ||
+                earlier < 0 ||
+                filesInCurrent.indexOf(files) !==
+                    filesInCurrent.lastIndexOf(files) ||
+                earlier !== filesInPrior.lastIndexOf(files)
+            )
+                return;
+            result[index] = prior[earlier];
+            taken.add(prior[earlier]);
+        });
+    }
     if (!sameCommit) {
         return result;
     }
@@ -246,77 +264,93 @@ export function matchRegrouped(
 ): Array<number[] | undefined> {
     const taken = new Set(matched);
     const openNow = now
-        .map((_, i) => i)
-        .filter((i) => matched[i] === undefined && changeFiles(now[i]).length);
+        .flatMap((change, index) =>
+            matched[index] === undefined
+                ? [{ index, files: new Set(changeFiles(change)) }]
+                : [],
+        )
+        .filter(({ files }) => files.size);
     const openBefore = before
-        .map((_, j) => j)
-        .filter((j) => !taken.has(j) && changeFiles(before[j]).length);
+        .flatMap((change, index) =>
+            !taken.has(index)
+                ? [{ index, files: new Set(changeFiles(change)) }]
+                : [],
+        )
+        .filter(({ files }) => files.size);
     const result: Array<number[] | undefined> = now.map(() => undefined);
     const splitBefore = new Set<number>();
-    // Split: several of this run's changes are one earlier change.
-    for (const j of openBefore) {
-        const whole = changeFiles(before[j]);
-        const parts = openNow.filter((i) => {
-            const files = changeFiles(now[i]);
-            return (
-                within(files, whole) &&
-                openBefore.filter((k) => within(files, changeFiles(before[k])))
-                    .length === 1
-            );
-        });
+
+    const currentParts = partsByUniqueContainer(openNow, openBefore);
+    for (const whole of openBefore) {
+        const parts = currentParts.get(whole.index) ?? [];
         if (
             cleanSplit(
-                parts.map((i) => changeFiles(now[i])),
-                whole,
+                parts.map(({ files }) => files),
+                whole.files,
             )
         ) {
-            parts.forEach((i) => (result[i] = [j]));
-            splitBefore.add(j);
+            parts.forEach(({ index }) => (result[index] = [whole.index]));
+            splitBefore.add(whole.index);
         }
     }
-    // Merge: one of this run's changes is several earlier ones. An earlier
-    // change already split is accounted for: as a part here too it would
-    // let a change on its files and more read as the same (#2804 review).
-    for (const i of openNow) {
-        if (result[i]) continue;
-        const whole = changeFiles(now[i]);
-        const parts = openBefore.filter((j) => {
-            const files = changeFiles(before[j]);
-            return (
-                !splitBefore.has(j) &&
-                within(files, whole) &&
-                openNow.filter((k) => within(files, changeFiles(now[k])))
-                    .length === 1
-            );
-        });
+
+    const priorParts = partsByUniqueContainer(openBefore, openNow);
+    for (const whole of openNow) {
+        if (result[whole.index]) continue;
+        const parts = (priorParts.get(whole.index) ?? []).filter(
+            ({ index }) => !splitBefore.has(index),
+        );
         if (
             cleanSplit(
-                parts.map((j) => changeFiles(before[j])),
-                whole,
+                parts.map(({ files }) => files),
+                whole.files,
             )
         ) {
-            result[i] = parts;
+            result[whole.index] = parts.map(({ index }) => index);
         }
     }
     return result;
 }
 
-/**
- * Two or more parts that together cite exactly `whole`, each file once:
- * as many citations as files, and every file cited, leaves no room for a
- * file two parts share.
- */
-function cleanSplit(parts: string[][], whole: string[]): boolean {
-    const cited = parts.flat();
-    return (
-        parts.length >= 2 &&
-        cited.length === whole.length &&
-        within(whole, cited)
-    );
+type IndexedFiles = { index: number; files: Set<string> };
+
+function partsByUniqueContainer(parts: IndexedFiles[], wholes: IndexedFiles[]) {
+    const groups = new Map<number, IndexedFiles[]>();
+    for (const part of parts) {
+        let match: number | undefined;
+        for (const whole of wholes) {
+            if (!within(part.files, whole.files)) continue;
+            if (match !== undefined) {
+                match = undefined;
+                break;
+            }
+            match = whole.index;
+        }
+        if (match === undefined) continue;
+        const group = groups.get(match);
+        if (group) group.push(part);
+        else groups.set(match, [part]);
+    }
+    return groups;
 }
 
-function within(files: string[], of: string[]): boolean {
-    return files.every((f) => of.includes(f));
+// A clean regrouping covers every file once across two or more parts.
+function cleanSplit(parts: Set<string>[], whole: Set<string>): boolean {
+    if (parts.length < 2) return false;
+    const seen = new Set<string>();
+    for (const part of parts) {
+        for (const file of part) {
+            if (seen.has(file)) return false;
+            seen.add(file);
+        }
+    }
+    return seen.size === whole.size && within(whole, seen);
+}
+
+function within(files: Set<string>, of: Set<string>): boolean {
+    if (files.size > of.size) return false;
+    for (const file of files) if (!of.has(file)) return false;
+    return true;
 }
 
 /** The acceptance a regrouped change keeps: the one every part had. */
@@ -377,13 +411,19 @@ function signs(text: string): string {
 const LABEL =
     /^[\s•>-]*(?:\[[ xX]\]\s*)?(?:[[(]\s*)?(?:(?:(?:acceptance\s+criteri(?:on|a)|criteri(?:on|a)|crit[ée]rio(?:\s+de\s+(?:aceita[çc][ãa]o|aceite))?|cen[aá]rio|scenario|requirement|requisito|req|ac|ca|rf|rnf|rn)\s*(?:[-#]\s*)?|r)\d{1,2}(?:\.\d{1,2})*(?:\s*[)\]])?(?:\s*[:.)\-–—])?|\d{1,2}(?:\.\d{1,2})*\s*(?:[)\]](?:\s*[:.\-–—])?|[:.]))\s+/iu;
 
-/**
- * The requirement without its label, for matching only (never shown).
- * Emphasis markers go first ("**AC1:**", "`AC1`:"): matched inside the
- * pattern they would bring back the slow shape CodeQL flagged.
- */
+/** Remove Markdown markers when matching the leading label only. */
 export function withoutLabel(text: string): string {
-    return text.replace(/[*_`]/g, '').replace(LABEL, '');
+    const label = LABEL.exec(text.replace(/[*_`]/g, ''));
+    if (!label) return text;
+    let remaining = label[0].length;
+    let index = 0;
+    while (remaining > 0) {
+        const character = text[index++];
+        if (character !== '*' && character !== '_' && character !== '`') {
+            remaining--;
+        }
+    }
+    return text.slice(index);
 }
 
 const NEGATION =
