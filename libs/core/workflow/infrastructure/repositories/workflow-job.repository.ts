@@ -446,7 +446,7 @@ export class WorkflowJobRepository implements IWorkflowJobRepository {
             `WITH scan AS MATERIALIZED (
                     SELECT j."uuid", j."updatedAt"
                       FROM "kodus_workflow"."workflow_jobs" j
-                     WHERE j."updatedAt" < $1
+                     WHERE j."updatedAt" < ($1::timestamptz AT TIME ZONE current_setting('TimeZone'))
                        AND ($6::timestamp IS NULL
                             OR (j."updatedAt", j."uuid") > ($6::timestamp, COALESCE($8::uuid, '00000000-0000-0000-0000-000000000000'::uuid)))
                        AND j."status" IN ($2, $3, $4)
@@ -470,7 +470,7 @@ export class WorkflowJobRepository implements IWorkflowJobRepository {
                 DELETE FROM "kodus_workflow"."workflow_jobs" w
                  USING doomed d
                  WHERE w."uuid" = d."uuid"
-                   AND w."updatedAt" < $1
+                   AND w."updatedAt" < ($1::timestamptz AT TIME ZONE current_setting('TimeZone'))
                    AND w."status" IN ($2, $3, $4)
                    AND w."workflowType"::text <> ALL($7::text[])
              RETURNING w."uuid"

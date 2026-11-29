@@ -62,11 +62,14 @@ export async function graphCheckoutFiles(
         const header = /^:([0-7]{6}) ([0-7]{6}) [\da-f]+ [\da-f]+ [ADMT]$/.exec(
             fields[i],
         );
-        if (!header || !fields[i + 1]) return null;
+        const path = fields[i + 1];
+        // The sandbox returns decoded text. A replacement character can hide
+        // the actual file name, so the incremental path list is incomplete.
+        if (!header || !path || path.includes('\uFFFD')) return null;
         const [, oldMode, newMode] = header;
         // A gitlink names one directory, while the graph stores files beneath it.
         if (oldMode === '160000' || newMode === '160000') return null;
-        paths.push(fields[i + 1]);
+        paths.push(path);
     }
     return paths;
 }

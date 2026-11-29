@@ -342,23 +342,31 @@ describe('RabbitMQErrorHandler', () => {
             expect(channel.nack).not.toHaveBeenCalled();
         });
 
-        it('leaves the original unacked when the fresh copy is not confirmed', async () => {
+        it('requeues the original when the fresh copy is not confirmed', async () => {
             const { handler, amqpConnection } = makeHandler({
                 publish: jest
                     .fn()
                     .mockRejectedValue(new Error('Channel closed')),
             });
             const channel = { ack: jest.fn(), nack: jest.fn() };
+            const msg = makeMessage();
 
-            await expect(
-                handler.handle(
+            jest.useFakeTimers();
+            try {
+                const pending = handler.handle(
                     channel,
-                    makeMessage(),
+                    msg,
                     new ClaimConflictError('slice aborted', undefined, {
                         returnToQueue: true,
                     }),
-                ),
-            ).resolves.toBeUndefined();
+                );
+                await jest.advanceTimersByTimeAsync(0);
+                expect(channel.nack).not.toHaveBeenCalled();
+                await jest.runOnlyPendingTimersAsync();
+                await expect(pending).resolves.toBeUndefined();
+            } finally {
+                jest.useRealTimers();
+            }
             expect(amqpConnection.publish).toHaveBeenCalledWith(
                 'workflow.exchange',
                 'workflow.jobs.created.CODE_REVIEW',
@@ -366,7 +374,7 @@ describe('RabbitMQErrorHandler', () => {
                 expect.anything(),
             );
             expect(channel.ack).not.toHaveBeenCalled();
-            expect(channel.nack).not.toHaveBeenCalled();
+            expect(channel.nack).toHaveBeenCalledWith(msg, false, true);
         });
     });
 

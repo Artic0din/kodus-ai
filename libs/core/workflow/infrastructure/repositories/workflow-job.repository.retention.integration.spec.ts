@@ -261,6 +261,29 @@ const skipIntegration = process.env.SKIP_INTEGRATION === 'true';
             expect(left).not.toEqual(expect.arrayContaining([second]));
         });
 
+        it('compares the cutoff against database wall time regardless of the worker timezone', async () => {
+            if (!canRun) return;
+            const [clock] = await dataSource.query(
+                `SELECT ($1::timestamptz AT TIME ZONE current_setting('TimeZone') - interval '1 hour')::text AS older,
+                        ($1::timestamptz AT TIME ZONE current_setting('TimeZone') + interval '1 hour')::text AS newer`,
+                [cutoff.toISOString()],
+            );
+            const older = await insertJob(JobStatus.COMPLETED, clock.older);
+            const newer = await insertJob(JobStatus.COMPLETED, clock.newer);
+            await repository.deleteFinishedOlderThan({
+                olderThan: cutoff,
+                after: '2001-01-31 00:00:00',
+                batchSize: 100,
+            });
+            const left = await remaining();
+            expect(left).not.toContain(older);
+            expect(left).toContain(newer);
+            await dataSource.query(
+                'DELETE FROM "kodus_workflow"."workflow_jobs" WHERE "uuid" = $1',
+                [newer],
+            );
+        });
+
         it('splits rows one UPDATE stamped with the same updatedAt across batches without skipping any', async () => {
             if (!canRun) return;
 

@@ -118,8 +118,6 @@ export class RabbitMQErrorHandler implements OnModuleInit {
                     error,
                     delayedExchange,
                 );
-                channel.ack(msg);
-                return;
             } else if (retryCount < this.maxRetriesConsumer) {
                 await this.retryWithDelay(
                     msg,
@@ -140,11 +138,35 @@ export class RabbitMQErrorHandler implements OnModuleInit {
         } catch (publishError) {
             this.logger.error({
                 message:
-                    'Could not republish failed message; left unacked for the broker to redeliver',
+                    'Could not republish failed message; asking the broker to requeue the original',
                 context: RabbitMQErrorHandler.name,
                 error: publishError,
                 metadata,
             });
+            // Quorum queues count broker redeliveries separately. Back off
+            // while the publisher is unavailable so requeue cannot spin.
+            const deliveryCount = msg.properties.headers?.['x-delivery-count'];
+            const attempt =
+                typeof deliveryCount === 'number' &&
+                Number.isSafeInteger(deliveryCount)
+                    ? Math.max(1, Math.min(deliveryCount + 1, 10))
+                    : 1;
+            const delay = Math.max(
+                DEFAULT_RETRY_DELAY_MS,
+                this.computeTransientDelay(attempt),
+            );
+            await new Promise<void>((resolve) => setTimeout(resolve, delay));
+            try {
+                channel.nack(msg, false, true);
+            } catch (requeueError) {
+                this.logger.warn({
+                    message:
+                        'Could not requeue the original delivery; it remains unacknowledged',
+                    context: RabbitMQErrorHandler.name,
+                    error: requeueError,
+                    metadata,
+                });
+            }
             return;
         }
 

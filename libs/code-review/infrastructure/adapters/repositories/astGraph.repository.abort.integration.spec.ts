@@ -246,6 +246,10 @@ const run =
 
         it('advances the empty-diff SHA and retains every stored node, edge and count', async () => {
             const before = await graph.exportAsGraphJson(repoId);
+            const recount = jest.fn();
+            afterQuery = (sql) => {
+                if (sql.includes('count(*)') && sql.includes('ast_nodes')) recount();
+            };
             const indexer = new GraphIndexerService(graph, {} as never);
             await indexer.incrementalUpdate({
                 repositoryId: repoId,
@@ -255,6 +259,7 @@ const run =
                 newSha: 'identical-tree',
                 job,
             });
+            expect(recount).not.toHaveBeenCalled();
             const after = await graph.exportAsGraphJson(repoId);
             expect(after.nodes).toEqual(before.nodes);
             expect(after.edges).toEqual(before.edges);
