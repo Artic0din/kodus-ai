@@ -44,10 +44,12 @@ export class PreviewPrApprovalDto extends PreviewPrDto {
     policies?: unknown[];
 
     @IsOptional()
+    @Type(() => Object)
     @IsBoolean()
     assumeClean?: boolean;
 
     @IsOptional()
+    @Type(() => Object)
     @IsBoolean()
     assumeEnabled?: boolean;
 }
