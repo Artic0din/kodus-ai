@@ -252,6 +252,7 @@ export class SecurityScanSchedulesUseCase {
                         teamId: schedule.teamId,
                     },
                     repositoryId: schedule.repository.id,
+                    expectedRepository: schedule.repository,
                     budget: schedule.budget,
                     mode: schedule.mode,
                     modelId: schedule.modelId,

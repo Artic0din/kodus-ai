@@ -37,7 +37,10 @@ import { boundedEnvInt } from '../domain/env-limits';
 import type { SecurityScanMode } from '../domain/coverage-ledger';
 import type { VulnClass } from '../domain/surface/surface.types';
 import { resolveScanModel, SCAN_NEEDS_BYOK_MESSAGE } from './scan-model';
-import { STALE_SCAN_AFTER } from './get-security-scans.use-case';
+import {
+    matchesScanRepository,
+    STALE_SCAN_AFTER,
+} from './get-security-scans.use-case';
 import {
     SecurityScanBudget,
     SecurityScanRecord,
@@ -80,6 +83,8 @@ export interface StartSecurityScanInput {
     modelId?: string;
     /** The schedule starting it, when one does. */
     scheduleId?: string;
+    /** The complete repository identity the schedule was created for. */
+    expectedRepository?: ScanRepositoryKey;
 }
 
 export const SCAN_MODEL_NOT_FOUND_MESSAGE =
@@ -177,6 +182,14 @@ export class StartSecurityScanUseCase {
             orgTeam,
             repository,
         );
+        if (
+            input.expectedRepository &&
+            !matchesScanRepository(input.expectedRepository, repositoryKey)
+        ) {
+            throw new NotFoundException(
+                "The scheduled repository no longer matches the team's connected repository.",
+            );
+        }
 
         await this.assertQueueAvailable();
 

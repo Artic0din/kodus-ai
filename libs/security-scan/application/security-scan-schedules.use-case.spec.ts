@@ -90,6 +90,7 @@ describe('SecurityScanSchedulesUseCase', () => {
                     teamId: 'team-1',
                 },
                 repositoryId: 'repo-1',
+                expectedRepository: repositoryKey,
                 budget: { maxUsd: 5 },
                 mode: 'incremental',
                 scheduleId: 'sch-1',
