@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { describeEnvLLMConfig } from '@libs/llm/env-llm-config';
 import {
     isEndpointSuffixWarning,
@@ -216,28 +215,21 @@ export function llmCheck(deps: LlmDeps): DoctorCheck {
                     slot.model,
                     slot.baseURL,
                     slot.credentialId,
-                    slot.apiKey,
                     slot.vertexLocation,
                     slot.awsRegion,
-                    slot.awsBearerToken,
-                    slot.awsAccessKeyId,
-                    slot.awsSecretAccessKey,
-                    slot.awsSessionToken,
                 ];
+            // Each organization resolves every route from one stored config.
+            // The credential ID identifies its credentials within that snapshot.
             const keyOf = (
                 slot: NormalizedModel | undefined,
                 organizationId: string,
             ) =>
                 slot
-                    ? createHash('sha256')
-                          .update(
-                              JSON.stringify([
-                                  organizationId,
-                                  identity(slot),
-                                  identity(slot.fallback),
-                              ]),
-                          )
-                          .digest('hex')
+                    ? JSON.stringify([
+                          organizationId,
+                          identity(slot),
+                          identity(slot.fallback),
+                      ])
                     : 'env';
 
             // A probe gets its full timeout or does not start: cutting it
