@@ -10,4 +10,15 @@ function assertCompleteRuleReview(warnings = []) {
     }
 }
 
-module.exports = { assertCompleteRuleReview };
+function assertRepeatCheckMeasured(checks, fault) {
+    const failed = checks.some((check) => check.model === 'failed');
+    if (fault) {
+        if (!fault.fired || !failed) {
+            throw new Error('INFRA: not measured, the injected repeat-check fault never reached a failed check');
+        }
+    } else if (failed) {
+        throw new Error('INFRA: the repeat check call failed');
+    }
+}
+
+module.exports = { assertCompleteRuleReview, assertRepeatCheckMeasured };

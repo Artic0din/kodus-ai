@@ -1,8 +1,20 @@
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { assertCompleteRuleReview } = require('./measurement');
+const { assertCompleteRuleReview, assertRepeatCheckMeasured } = require('./measurement');
 import { buildKodyRulesPartialWarning } from '@libs/code-review/infrastructure/agents/engine/review-warnings';
 
 describe('review-rounds measurement completeness', () => {
+    it('requires the requested fault to fire before scoring a failed comparison', () => {
+        expect(() => assertRepeatCheckMeasured(
+            [{ model: 'failed' }], { kind: 'parse', fired: false },
+        )).toThrow(/did not reach|never reached/);
+        expect(() => assertRepeatCheckMeasured(
+            [{ model: 'failed' }], { kind: 'parse', fired: true },
+        )).not.toThrow();
+        expect(() => assertRepeatCheckMeasured(
+            [{ model: 'failed' }],
+        )).toThrow(/repeat check call failed/);
+    });
+
     it('rejects a production partial-shard warning before empty findings can pass suppression', () => {
         const warning = buildKodyRulesPartialWarning({
             failed: 1,
