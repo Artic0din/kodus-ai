@@ -110,18 +110,35 @@ export const getOrganizationMemberLabels = async (params: {
     teamId: string;
     ids: Array<string>;
 }): Promise<Record<string, string>> => {
-    if (params.ids.length === 0) return {};
-
-    const response = await authorizedFetch<unknown>(
-        pathToApiUrl("/code-management/organization-members/labels"),
-        {
-            params: { teamId: params.teamId, ids: params.ids.join(",") },
-        },
-    );
-
-    return response && typeof response === "object" && !Array.isArray(response)
-        ? (response as Record<string, string>)
-        : {};
+    // Keep UUID-sized IDs and their encoded separators below common proxy
+    // request-target limits. Missing labels from one batch can still fall back.
+    const ids = [...new Set(params.ids)];
+    const batchSize = 25;
+    const entries: Array<[string, string]> = [];
+    for (let first = 0; first < ids.length; first += batchSize) {
+        const response = await authorizedFetch<unknown>(
+            pathToApiUrl("/code-management/organization-members/labels"),
+            {
+                params: {
+                    teamId: params.teamId,
+                    ids: ids.slice(first, first + batchSize).join(","),
+                },
+            },
+        ).catch(() => null);
+        if (
+            response &&
+            typeof response === "object" &&
+            !Array.isArray(response)
+        ) {
+            entries.push(
+                ...Object.entries(response).filter(
+                    (entry): entry is [string, string] =>
+                        typeof entry[1] === "string",
+                ),
+            );
+        }
+    }
+    return Object.fromEntries(entries);
 };
 
 export const refreshOrganizationMembers = async (params: {
