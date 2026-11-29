@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -83,14 +82,40 @@ type IntegrationOAuthState = Partial<
     MCPIntegrationUniqueFields<MCPIntegrationAuthType.OAUTH2>
 >;
 
+type RefreshRequest = {
+    organizationId: string;
+    integrationId: string;
+    oauthState: IntegrationOAuthState;
+    /** Refresh even though the stated expiry has not come. */
+    force?: boolean;
+};
+
+type PendingRefresh = {
+    state: IntegrationOAuthState;
+    force: boolean;
+    result: Promise<RefreshResult>;
+};
+
+function sameRefreshInputs(
+    first: IntegrationOAuthState,
+    second: IntegrationOAuthState,
+): boolean {
+    return (
+        sameTokens(first.tokens, second.tokens) &&
+        (first.tokens as TokenData | undefined)?.expiresAt ===
+            (second.tokens as TokenData | undefined)?.expiresAt &&
+        first.clientId === second.clientId &&
+        first.clientSecret === second.clientSecret &&
+        first.redirectUri === second.redirectUri &&
+        first.asMetadata?.token_endpoint === second.asMetadata?.token_endpoint
+    );
+}
+
 @Injectable()
 export class IntegrationOAuthService {
     private readonly logger: Logger = new Logger(IntegrationOAuthService.name);
     private readonly refreshTransaction = pLimit(MAX_REFRESH_TRANSACTIONS);
-    private readonly pendingRefreshes = new Map<
-        string,
-        Promise<RefreshResult>
-    >();
+    private readonly pendingRefreshes = new Map<string, Set<PendingRefresh>>();
     private readonly pendingRefusals = new Map<
         string,
         Promise<RejectedCredentialOutcome>
@@ -217,13 +242,9 @@ export class IntegrationOAuthService {
         }
     }
 
-    async refreshOAuthStateIfNeeded(params: {
-        organizationId: string;
-        integrationId: string;
-        oauthState: IntegrationOAuthState;
-        /** Refresh even though the stated expiry has not come. */
-        force?: boolean;
-    }): Promise<IntegrationOAuthState> {
+    async refreshOAuthStateIfNeeded(
+        params: RefreshRequest,
+    ): Promise<IntegrationOAuthState> {
         const { organizationId, integrationId, oauthState, force } = params;
 
         const { tokens, clientId, redirectUri, asMetadata } = oauthState;
@@ -259,47 +280,54 @@ export class IntegrationOAuthService {
             return oauthState;
         }
 
-        // A reconnect can replace the input while another refresh is in
-        // progress. Only callers refreshing the same inputs share a result.
-        const refreshKey = createHash('sha256')
-            .update(
-                JSON.stringify([
-                    organizationId,
-                    integrationId,
-                    current.accessToken,
-                    current.refreshToken,
-                    current.expiresAt,
-                    clientId,
-                    oauthState.clientSecret,
-                    redirectUri,
-                    asMetadata.token_endpoint,
-                    !!force,
-                ]),
-            )
-            .digest('hex');
         try {
-            const { state } = await this.shareRefresh(
-                this.pendingRefreshes,
-                refreshKey,
-                () =>
-                    this.withRefreshLock(
-                        organizationId,
-                        integrationId,
-                        (repository) =>
-                            this.refreshLocked(
-                                repository,
-                                organizationId,
-                                integrationId,
-                                oauthState,
-                                force,
-                            ),
-                    ),
-            );
+            const { state } = await this.shareGrantRefresh(params);
             return state;
         } catch (error) {
             this.logRefreshFailure(organizationId, integrationId, error);
             return oauthState;
         }
+    }
+
+    private shareGrantRefresh({
+        organizationId,
+        integrationId,
+        oauthState,
+        force = false,
+    }: RefreshRequest): Promise<RefreshResult> {
+        const key = JSON.stringify([organizationId, integrationId]);
+        const pending =
+            this.pendingRefreshes.get(key) ?? new Set<PendingRefresh>();
+        // A reconnect can supply different inputs before an earlier refresh
+        // finishes. Compare the states already held by those requests.
+        for (const entry of pending) {
+            if (
+                entry.force === force &&
+                sameRefreshInputs(entry.state, oauthState)
+            ) {
+                return entry.result;
+            }
+        }
+
+        const result = this.withRefreshLock(
+            organizationId,
+            integrationId,
+            (repository) =>
+                this.refreshLocked(
+                    repository,
+                    organizationId,
+                    integrationId,
+                    oauthState,
+                    force,
+                ),
+        ).finally(() => {
+            pending.delete(entry);
+            if (pending.size === 0) this.pendingRefreshes.delete(key);
+        });
+        const entry = { state: oauthState, force, result };
+        pending.add(entry);
+        this.pendingRefreshes.set(key, pending);
+        return result;
     }
 
     private shareRefresh<T>(

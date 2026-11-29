@@ -151,6 +151,50 @@ describe('IntegrationOAuthService — a grant that can no longer be refreshed', 
         },
     );
 
+    it.each([
+        ['the same inputs', 'original-client-secret', 1],
+        ['a changed client secret', 'new-client-secret', 2],
+    ])(
+        'shares only matching in-flight refreshes: %s',
+        async (_label, clientSecret, calls) => {
+            await storeExpired({ refreshToken: 'r1' });
+            const stored = await service.getOAuthState(ORG, INT);
+            jest.mocked(axios.post).mockResolvedValue({
+                status: 503,
+                data: {},
+            });
+
+            const organizationId = ORG;
+            const integrationId = INT;
+            const original = {
+                ...stored,
+                clientSecret: 'original-client-secret',
+            };
+            const second = { ...stored, clientSecret };
+
+            await Promise.all([
+                service.refreshOAuthStateIfNeeded({
+                    organizationId,
+                    integrationId,
+                    oauthState: original,
+                }),
+                service.refreshOAuthStateIfNeeded({
+                    organizationId,
+                    integrationId,
+                    oauthState: second,
+                }),
+            ]);
+            expect(axios.post).toHaveBeenCalledTimes(calls);
+
+            await service.refreshOAuthStateIfNeeded({
+                organizationId,
+                integrationId,
+                oauthState: original,
+            });
+            expect(axios.post).toHaveBeenCalledTimes(calls + 1);
+        },
+    );
+
     it('keeps the grant another request rotated while this one was refused', async () => {
         await storeExpired({ refreshToken: 'r1' });
         (axios.post as jest.Mock).mockImplementation(async () => {
