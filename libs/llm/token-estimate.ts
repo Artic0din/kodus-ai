@@ -286,16 +286,18 @@ function countTokens(enc: Tiktoken, text: string, worstCase = false): number {
                 runNonAscii;
         segmentStart = runEnd;
     };
-    for (let i = 0; i < text.length; i++) {
-        const code = text.charCodeAt(i);
+    let offset = 0;
+    for (const character of text) {
+        const code = character.charCodeAt(0);
         const kind = stretchOf(code);
         if (kind !== runKind) {
-            flushRun(i);
-            runStart = i;
+            flushRun(offset);
+            runStart = offset;
             runKind = kind;
             runNonAscii = 0;
         }
-        if (code > 0x7f) runNonAscii++;
+        if (code > 0x7f) runNonAscii += character.length;
+        offset += character.length;
     }
     flushRun(text.length);
     if (!longRuns) return enc.encode_ordinary(text).length;
@@ -320,7 +322,7 @@ export function estimateTextTokens(
         worstCase?: boolean;
     },
 ): number {
-    if (!text) {
+    if (typeof text !== 'string' || !text) {
         return 0;
     }
     const worstCase = options?.worstCase === true;

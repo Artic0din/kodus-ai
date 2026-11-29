@@ -43,6 +43,9 @@ describe('isCosmeticRule', () => {
         'No semicolons!!!',
         'Use single quotes?!',
         'Tabs vs. spaces',
+        'Tabs vs. spaces. Choose one style.',
+        'Do not use single quotes   in TypeScript files.',
+        'Omit semicolons\r\nUse the formatter.',
         'Ruby does not require semicolons',
         "Ruby doesn't require semicolons to terminate statements.",
     ])('recognizes a formatting directive in either field: %s', (directive) => {

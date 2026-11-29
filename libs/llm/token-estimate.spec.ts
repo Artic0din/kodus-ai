@@ -76,6 +76,27 @@ describe('estimateTextTokens — falsy guard', () => {
         );
     });
 
+    it('rejects non-text input before reading its properties', () => {
+        const readLength = jest.fn(() => 1);
+        const value = {
+            get length() {
+                return readLength();
+            },
+        };
+        withFreshModule(
+            (getEncoding) => {
+                getEncoding.mockReturnValue(fixedLengthEncoder(5));
+            },
+            ({ estimateTextTokens }, getEncoding) => {
+                expect(
+                    Reflect.apply(estimateTextTokens, undefined, [value]),
+                ).toBe(0);
+                expect(readLength).not.toHaveBeenCalled();
+                expect(getEncoding).not.toHaveBeenCalled();
+            },
+        );
+    });
+
     it('does NOT short-circuit a non-empty string (guard is !text, not always-true)', () => {
         withFreshModule(
             (getEncoding) => {

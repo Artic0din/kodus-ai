@@ -29,16 +29,34 @@ const FORMATTING_SUBJECTS = [
     /^tabs? (?:vs\.?|or|instead of) spaces?$/i,
 ];
 
+function firstInstruction(text: string): string {
+    // Check each punctuation run once, even when it is inside a word.
+    for (const match of text.matchAll(/[;!?.]+|\n/g)) {
+        const punctuation = match[0];
+        let start = match.index;
+        if (punctuation === '\n') return text.slice(0, start);
+        const end = start + punctuation.length;
+        if (end < text.length && !/\s/.test(text[end])) continue;
+        if (
+            punctuation.startsWith('.') &&
+            /\bvs$/i.test(text.slice(Math.max(0, start - 3), start))
+        ) {
+            start++;
+        }
+        if (start < end) return text.slice(0, start);
+    }
+    return text;
+}
+
 function hasFormattingSubject(text?: string): boolean {
     // A later example or a formatting term inside a security instruction
     // doesn't establish the rule's subject. Defer ambiguous prose to the model.
-    const instruction = (text ?? '')
-        .trim()
-        .split(/(?:[;!?]|(?<!\bvs)\.)+(?=\s|$)|\r?\n/i, 1)[0];
+    const instruction = firstInstruction((text ?? '').trim());
     const subject = instruction
         .trim()
         .replace(FORMATTING_DIRECTIVE, '')
-        .replace(/\s+in (?:[\w+#-]+ )?files?$/i, '');
+        .replace(/(?<=\s)in (?:[\w+#-]+ )?files?$/i, '')
+        .trimEnd();
     return FORMATTING_SUBJECTS.some((pattern) => pattern.test(subject));
 }
 
