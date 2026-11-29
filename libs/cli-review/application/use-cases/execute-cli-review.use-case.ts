@@ -785,13 +785,13 @@ export class ExecuteCliReviewUseCase implements IUseCase {
      * trailing slashes, and .git suffix.
      */
     private normalizeGitUrl(url: string): string {
-        return url
-            .trim()
-            .toLowerCase()
-            .replace(/^(?:https?:\/\/|git@|ssh:\/\/)/, '')
-            .replace(/:(?!\/)/, '/')
-            .replace(/\.git$/, '')
-            .replace(/\/+$/, '');
+        return this.stripGitSuffix(
+            url
+                .trim()
+                .toLowerCase()
+                .replace(/^(?:https?:\/\/|git@|ssh:\/\/)/, '')
+                .replace(/:(?!\/)/, '/'),
+        );
     }
 
     /**
@@ -799,13 +799,19 @@ export class ExecuteCliReviewUseCase implements IUseCase {
      * Handles HTTPS and SSH formats.
      */
     private extractRepoNameFromRemote(remote: string): string | null {
-        // Strip trailing .git and slashes, then split by / or : to get last segment
-        const normalized = remote.replace(/\.git$/, '').replace(/\/+$/, '');
+        const normalized = this.stripGitSuffix(remote);
         const parts = normalized.split(/[/:]/).filter(Boolean);
         if (parts.length >= 2) {
             return parts[parts.length - 1];
         }
         return null;
+    }
+
+    private stripGitSuffix(remote: string): string {
+        let end = remote.length;
+        while (end > 0 && remote[end - 1] === '/') end--;
+        const path = remote.slice(0, end);
+        return path.endsWith('.git') ? path.slice(0, -4) : path;
     }
 
     private normalizeCliConfig(

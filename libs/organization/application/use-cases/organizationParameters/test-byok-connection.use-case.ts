@@ -870,12 +870,13 @@ export class TestByokConnectionUseCase {
         assertSafeRegion(region);
         const start = Date.now();
         try {
-            const url = `https://bedrock.${region}.amazonaws.com/foundation-models`;
+            const url = `https://bedrock.${encodeURIComponent(region)}.amazonaws.com/foundation-models`;
             const res = await fetch(url, {
                 method: 'GET',
                 headers: {
                     Authorization: `Bearer ${token}`,
                 },
+                redirect: 'error',
                 signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
             });
 

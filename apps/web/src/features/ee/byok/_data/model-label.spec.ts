@@ -1,4 +1,10 @@
-import { modelLabeler } from "./model-label";
+import { formatModelLabel, modelLabeler } from "./model-label";
+
+describe("formatModelLabel", () => {
+    it("renders no label for an array received in place of a model id", () => {
+        expect(formatModelLabel(["gpt-5.4"] as unknown as string)).toBe("");
+    });
+});
 
 describe("modelLabeler", () => {
     it("names a pinned id and its alias by their ids, and only them", () => {

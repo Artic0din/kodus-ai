@@ -531,11 +531,17 @@ describe('assertSafeRegion — via testBedrockBearer (guard runs before any fetc
         );
     });
 
-    it('accepts a normal region (us-east-1) and reaches the probe', async () => {
+    it('sends the credential only to the selected regional endpoint', async () => {
         const res = await bearer('us-east-1');
         expect(res.ok).toBe(true);
         expect(res.code).toBe('ok');
-        expect(global.fetch).toHaveBeenCalled();
+        expect(global.fetch).toHaveBeenCalledWith(
+            'https://bedrock.us-east-1.amazonaws.com/foundation-models',
+            expect.objectContaining({
+                headers: { Authorization: 'Bearer tok' },
+                redirect: 'error',
+            }),
+        );
     });
 
     it('accepts a 2-char region (min boundary)', async () => {

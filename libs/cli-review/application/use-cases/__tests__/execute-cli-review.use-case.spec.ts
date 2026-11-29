@@ -528,6 +528,12 @@ describe('ExecuteCliReviewUseCase', () => {
                 'github.com/org/repo',
             );
         });
+
+        it('matches a remote with a trailing slash after its .git suffix', () => {
+            expect(
+                useCase.normalizeGitUrl('https://github.com/org/repo.git//'),
+            ).toBe('github.com/org/repo');
+        });
     });
 
     // -----------------------------------------------------------------------
@@ -556,6 +562,12 @@ describe('ExecuteCliReviewUseCase', () => {
                     'https://github.com/org/my-repo',
                 ),
             ).toBe('my-repo');
+        });
+
+        it('extracts the same name when an SSH remote ends with a slash', () => {
+            expect(
+                useCase.extractRepoNameFromRemote('git@github.com:org/repo.git/'),
+            ).toBe('repo');
         });
 
         it('should return null for invalid URL', () => {
