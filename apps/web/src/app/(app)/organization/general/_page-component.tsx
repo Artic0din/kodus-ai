@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { FormControl } from "@components/ui/form-control";
 import { Input } from "@components/ui/input";
@@ -106,6 +107,17 @@ export const GeneralOrganizationSettingsPage = (props: {
     const ultraEnabled = useFeatureFlags().ultraReview === true;
     const userDomain = props.email.split("@")[1];
 
+    const serverModes = props.reviewCommandModes;
+    const modeValuesFromServer = useRef<{
+        previous: NonNullable<typeof serverModes>;
+        saved: NonNullable<typeof serverModes>;
+    }>(null);
+    const serverHeavyBlocked = serverModes?.heavyBlocked;
+    const serverUltraBlocked = serverModes?.ultraBlocked;
+    useEffect(() => {
+        modeValuesFromServer.current = null;
+    }, [serverHeavyBlocked, serverUltraBlocked]);
+
     const form = useForm<SettingsFormData>({
         mode: "onChange",
         resolver: zodResolver(createSettingsSchema(userDomain)),
@@ -122,6 +134,9 @@ export const GeneralOrganizationSettingsPage = (props: {
     const {
         control,
         handleSubmit,
+        resetField,
+        getValues,
+        getFieldState,
         formState: { errors, isDirty, isValid },
     } = form;
 
@@ -156,18 +171,53 @@ export const GeneralOrganizationSettingsPage = (props: {
                     );
                 }
 
-                if (
-                    props.reviewCommandModes &&
-                    (data.reviewCommandModes.heavyBlocked !==
-                        props.reviewCommandModes.heavyBlocked ||
-                        data.reviewCommandModes.ultraBlocked !==
-                            props.reviewCommandModes.ultraBlocked)
-                ) {
+                // A successful save can precede the refreshed server props.
+                const pendingModes = modeValuesFromServer.current;
+                const stillStale =
+                    pendingModes &&
+                    pendingModes.previous.heavyBlocked === serverHeavyBlocked &&
+                    pendingModes.previous.ultraBlocked === serverUltraBlocked;
+                const modes = stillStale ? pendingModes.saved : serverModes;
+                const heavyEdited = getFieldState(
+                    "reviewCommandModes.heavyBlocked",
+                ).isDirty;
+                const ultraEdited = getFieldState(
+                    "reviewCommandModes.ultraBlocked",
+                ).isDirty;
+                if (serverModes && modes && (heavyEdited || ultraEdited)) {
+                    const nextModes = {
+                        heavyBlocked: heavyEdited
+                            ? data.reviewCommandModes.heavyBlocked
+                            : modes.heavyBlocked,
+                        ultraBlocked: ultraEdited
+                            ? data.reviewCommandModes.ultraBlocked
+                            : modes.ultraBlocked,
+                    };
                     promises.push(
                         createOrUpdateOrganizationParameter(
                             OrganizationParametersConfigKey.REVIEW_COMMAND_MODES_CONFIG,
-                            data.reviewCommandModes,
-                        ),
+                            nextModes,
+                        ).then(() => {
+                            modeValuesFromServer.current = {
+                                previous: serverModes,
+                                saved: nextModes,
+                            };
+                            for (const key of [
+                                "heavyBlocked",
+                                "ultraBlocked",
+                            ] as const) {
+                                const field =
+                                    `reviewCommandModes.${key}` as const;
+                                if (
+                                    getValues(field) ===
+                                    data.reviewCommandModes[key]
+                                ) {
+                                    resetField(field, {
+                                        defaultValue: nextModes[key],
+                                    });
+                                }
+                            }
+                        }),
                     );
                 }
 
@@ -373,7 +423,8 @@ export const GeneralOrganizationSettingsPage = (props: {
                                                 id={field.name}
                                                 aria-label={`Allow ${mode} review by command`}
                                                 disabled={
-                                                    !props.reviewCommandModes
+                                                    !props.reviewCommandModes ||
+                                                    isLoadingSubmitButton
                                                 }
                                                 checked={!field.value}
                                                 onCheckedChange={(allowed) =>

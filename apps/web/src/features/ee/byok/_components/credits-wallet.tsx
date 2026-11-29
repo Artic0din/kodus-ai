@@ -507,6 +507,7 @@ const AutoTopUpRow = ({
                 amountUsd?: number;
                 monthlyLimitUsd?: number | null;
             },
+            onSaved?: () => void,
         ) => {
             const thresholdUsd = next?.thresholdUsd ?? effectiveThreshold;
             const amountUsd = next?.amountUsd ?? effectiveAmount;
@@ -579,6 +580,7 @@ const AutoTopUpRow = ({
                         ? `We'll add ${usd(savedAmount, 0)} whenever the balance drops below ${usd(savedThreshold, 0)}.`
                         : undefined,
                 });
+                onSaved?.();
                 onChanged();
             } catch (error) {
                 if (
@@ -734,7 +736,9 @@ const AutoTopUpRow = ({
                 key={teamId}
                 auto={auto}
                 disabled={!canEdit || busy}
-                onSave={(monthlyLimitUsd) => save(enabled, { monthlyLimitUsd })}
+                onSave={(monthlyLimitUsd, onSaved) =>
+                    save(enabled, { monthlyLimitUsd }, onSaved)
+                }
             />
 
             {auto.lastError && (

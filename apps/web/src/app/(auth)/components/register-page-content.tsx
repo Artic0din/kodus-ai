@@ -554,39 +554,71 @@ export const RegisterPageContent = () => {
                 ? viewport.offsetTop + viewport.height
                 : window.innerHeight;
         let previousBottom = visibleBottom();
+        let padded:
+            | {
+                  scroller: HTMLElement;
+                  inlinePadding: string;
+                  basePadding: string;
+              }
+            | undefined;
+
+        const restorePadding = () => {
+            if (padded) {
+                padded.scroller.style.paddingBottom = padded.inlinePadding;
+                padded = undefined;
+            }
+        };
 
         const onResize = () => {
             const bottom = visibleBottom();
             const shrank = bottom < previousBottom;
             previousBottom = bottom;
+            const overlap =
+                viewport?.scale === 1
+                    ? Math.max(0, window.innerHeight - bottom)
+                    : 0;
+            if (overlap === 0) restorePadding();
             if (!shrank) return;
 
             const active = document.activeElement;
             if (!(active instanceof HTMLInputElement)) return;
 
-            // Positive scrolls the column down, negative up; 16px of margin
-            // either way so the field is not flush with the edge.
             const rect = active.getBoundingClientRect();
             const below = rect.bottom - bottom;
             const above = rect.top - visibleTop();
             if (below <= 0 && above >= 0) return;
-            const delta = below > 0 ? below + 16 : above - 16;
 
             let scroller = active.parentElement;
             while (
                 scroller &&
-                !(
-                    /auto|scroll/.test(getComputedStyle(scroller).overflowY) &&
-                    scroller.scrollHeight > scroller.clientHeight
-                )
+                !/^(auto|scroll)$/.test(getComputedStyle(scroller).overflowY)
             ) {
                 scroller = scroller.parentElement;
             }
-            if (scroller) scroller.scrollTop += delta;
+            if (!scroller) return;
+
+            // The layout viewport keeps its height when the keyboard only
+            // shrinks the visual viewport, including for forms that used to fit.
+            if (overlap > 0 && below > 0) {
+                if (padded?.scroller !== scroller) {
+                    restorePadding();
+                    padded = {
+                        scroller,
+                        inlinePadding: scroller.style.paddingBottom,
+                        basePadding:
+                            getComputedStyle(scroller).paddingBottom || "0px",
+                    };
+                }
+                scroller.style.paddingBottom = `calc(${padded.basePadding} + ${overlap}px)`;
+            }
+            scroller.scrollTop += below > 0 ? below + 16 : above - 16;
         };
 
         target.addEventListener("resize", onResize);
-        return () => target.removeEventListener("resize", onResize);
+        return () => {
+            target.removeEventListener("resize", onResize);
+            restorePadding();
+        };
     }, []);
 
     return (

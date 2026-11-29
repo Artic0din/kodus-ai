@@ -95,31 +95,48 @@ export function modelLabeler(
     nameOf: (id: string) => string = formatModelLabel,
 ) {
     const lastSegment = (id: string) => id.slice(id.lastIndexOf("/") + 1);
-    const byLabel = new Map<string, LabeledId[]>();
+    type LabelIndex = {
+        segment: string;
+        idByConnection: Map<string | undefined, string>;
+        clashes: boolean;
+    };
+    const byLabel = new Map<string, LabelIndex>();
     for (const entry of ids) {
         if (!entry) continue;
-        const model = typeof entry === "string" ? { id: entry } : entry;
-        const label = nameOf(model.id);
+        const { id, connection } =
+            typeof entry === "string" ? { id: entry } : entry;
+        if (typeof id !== "string") continue;
+        const label = nameOf(id);
+        const segment = lastSegment(id);
         let group = byLabel.get(label);
-        if (!group) byLabel.set(label, (group = []));
-        group.push(model);
+        if (!group) {
+            group = { segment, idByConnection: new Map(), clashes: false };
+            byLabel.set(label, group);
+        }
+        const sameConnection = group.idByConnection.get(connection);
+        if (
+            segment !== group.segment ||
+            (sameConnection !== undefined && sameConnection !== id)
+        ) {
+            group.clashes = true;
+        }
+        group.idByConnection.set(connection, id);
     }
-    const clash = (a: LabeledId, b: LabeledId) =>
-        a.id !== b.id &&
-        (a.connection === b.connection ||
-            lastSegment(a.id) !== lastSegment(b.id));
-    // Decided per label, so every entry under one label reads the same way.
-    const needsId = new Set<string>();
-    for (const [label, group] of byLabel) {
-        if (group.some((a) => group.some((b) => clash(a, b))))
-            needsId.add(label);
-    }
-    const shares = (id: string, connection?: string) =>
-        needsId.has(nameOf(id)) ||
-        (byLabel.get(nameOf(id)) ?? []).some((other) =>
-            clash(other, { id, connection }),
+    const hasClash = (label: string, id: string, connection?: string) => {
+        const group = byLabel.get(label);
+        if (!group || typeof id !== "string") return false;
+        const sameConnection = group.idByConnection.get(connection);
+        return (
+            group.clashes ||
+            group.segment !== lastSegment(id) ||
+            (sameConnection !== undefined && sameConnection !== id)
         );
-    const labelOf = (id: string, connection?: string): string =>
-        shares(id, connection) ? `${nameOf(id)} (${id})` : nameOf(id);
+    };
+    const shares = (id: string, connection?: string) =>
+        hasClash(nameOf(id), id, connection);
+    const labelOf = (id: string, connection?: string): string => {
+        const label = nameOf(id);
+        return hasClash(label, id, connection) ? `${label} (${id})` : label;
+    };
     return Object.assign(labelOf, { shares });
 }

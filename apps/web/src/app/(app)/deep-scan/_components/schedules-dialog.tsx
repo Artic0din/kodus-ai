@@ -473,7 +473,16 @@ const Composer = ({
         limitBy === "tokens"
             ? `${limit?.toLocaleString()} tokens`
             : `$${limit}`;
-    const firstRun = nextRunAt(cadence, new Date());
+    const nextRun =
+        schedule?.cadence === cadence
+            ? new Date(schedule.nextRunAt)
+            : nextRunAt(
+                  cadence,
+                  new Date(),
+                  schedule?.lastRunAt
+                      ? new Date(schedule.lastRunAt)
+                      : undefined,
+              );
     const owner = schedule?.teamId ?? teamId;
     const ready =
         !!owner && !!repositoryId && limit !== undefined && !limitError;
@@ -625,7 +634,7 @@ const Composer = ({
                         : `${
                               schedule && !schedule.enabled
                                   ? "Paused: saving keeps it paused until it is turned back on."
-                                  : `${schedule ? "Once saved, the next" : "First"} scan is ${whenUtc(firstRun)}.`
+                                  : `${schedule ? "Once saved, the next" : "First"} scan is ${whenUtc(nextRun)}.`
                           } Each run stops at ${limitText}${
                               mode === "incremental"
                                   ? " and reads only files changed since the last."

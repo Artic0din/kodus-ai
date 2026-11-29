@@ -65,7 +65,9 @@ export const getSpecialists = (metadata?: unknown): SpecialistRow[] | null => {
     for (const entry of raw as SpecialistEntry[]) {
         if (!entry?.label || !Object.hasOwn(STATUS_RANK, entry.status))
             continue;
-        byLens.set(entry.label, [...(byLens.get(entry.label) ?? []), entry]);
+        const entries = byLens.get(entry.label);
+        if (entries) entries.push(entry);
+        else byLens.set(entry.label, [entry]);
     }
 
     return [...byLens.entries()].map(([label, entries]) => {
