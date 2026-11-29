@@ -1234,7 +1234,19 @@ describe('SecurityScanJobProcessor', () => {
     it('fails the scan, resolving nothing, when a finding cannot be stored', async () => {
         const { processor, scans, issuesService } = setup({
             unitEvents: [
-                [{ unitId: 'u1', state: 'done', findings: 1 }, [finding]],
+                [
+                    { unitId: 'u1', state: 'done', findings: 1 },
+                    [finding],
+                    [],
+                    [
+                        {
+                            filePath: finding.filePath,
+                            vulnerabilityClass: 'authz',
+                            blob: 'b1',
+                            evidence: [],
+                        },
+                    ],
+                ],
             ],
             result: finishedResult(),
         });
@@ -1245,6 +1257,7 @@ describe('SecurityScanJobProcessor', () => {
         await processor.process('job-1');
 
         expect(issuesService.resolveUnseenScanFindings).not.toHaveBeenCalled();
+        expect(scans.recordCoverage).not.toHaveBeenCalled();
         // The unit is not recorded as done, so running the scan again retries it.
         expect(scans.recordUnit).not.toHaveBeenCalled();
         expect(lastUpdate(scans).status).toBe(SecurityScanStatus.FAILED);
@@ -1769,6 +1782,79 @@ describe('SecurityScanJobProcessor: incremental scans', () => {
         blob: 'b1',
         evidence: [],
     };
+
+    it.each([
+        {
+            reason: 'all candidates are cached',
+            status: SecurityScanStatus.COMPLETED,
+        },
+        {
+            reason: 'no candidates were found',
+            status: SecurityScanStatus.FAILED,
+            unchangedFiles: 0,
+        },
+        {
+            reason: 'a candidate was left out of the plan',
+            status: SecurityScanStatus.FAILED,
+            filesBeyondPlan: 1,
+        },
+        {
+            reason: 'a source search failed',
+            status: SecurityScanStatus.FAILED,
+            mapFailedLanguages: ['python'],
+        },
+        {
+            reason: 'the tracked file listing is incomplete',
+            status: SecurityScanStatus.FAILED,
+            trackedFiles: undefined,
+        },
+    ])(
+        'finishes a zero-unit incremental scan as $status when $reason',
+        async ({ status, reason: _reason, ...planCoverage }) => {
+            const { processor, scans, issuesService } = setup(
+                {
+                    unitEvents: [],
+                    result: finishedResult({
+                        units: [],
+                        progress: [],
+                        findings: [],
+                        examinedFiles: [],
+                        examinedByClass: [],
+                        trackedFiles: [
+                            entry.filePath,
+                            'src/orders.ts',
+                            'src/shop.ts',
+                        ],
+                        unchangedFiles: 3,
+                        filesBeyondPlan: 0,
+                        mapFailedLanguages: [],
+                        ...planCoverage,
+                    }),
+                },
+                scanRecord({ mode: 'incremental' }),
+            );
+
+            await processor.process('job-1');
+
+            expect(lastUpdate(scans).status).toBe(status);
+            if (status === SecurityScanStatus.COMPLETED) {
+                expect(lastUpdate(scans).coverage).toMatchObject({
+                    unitsTotal: 0,
+                    examinedByClass: [],
+                    unchangedFiles: 3,
+                });
+                expect(
+                    issuesService.resolveUnseenScanFindings,
+                ).toHaveBeenCalledWith(
+                    expect.objectContaining({ examined: [] }),
+                );
+            } else {
+                expect(
+                    issuesService.resolveUnseenScanFindings,
+                ).not.toHaveBeenCalled();
+            }
+        },
+    );
 
     it('hands the engine what earlier scans concluded, and records what this one concludes', async () => {
         const { processor, scans } = setup(

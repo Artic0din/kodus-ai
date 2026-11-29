@@ -612,19 +612,6 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                     counts.reopened += reopened;
                     counts.stillOpen += stillOpen;
                 }
-                // What this unit concluded, for a later incremental scan.
-                if (covered?.length) {
-                    await this.scans.recordCoverage(
-                        scan.organizationId,
-                        repositoryKey,
-                        covered.map((entry) => ({
-                            ...entry,
-                            scanId: scan.uuid,
-                            commitSha,
-                            modelName: model.modelName,
-                        })),
-                    );
-                }
                 for (const finding of findings) {
                     signal?.throwIfAborted();
                     const outcome = await this.storeFinding(
@@ -639,6 +626,20 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                             outcome === 'still_open' ? 'stillOpen' : outcome
                         ]++;
                     }
+                }
+                // A later scan may skip this unit once coverage is recorded.
+                // Keep it eligible for retry until all findings are durable.
+                if (covered?.length) {
+                    await this.scans.recordCoverage(
+                        scan.organizationId,
+                        repositoryKey,
+                        covered.map((entry) => ({
+                            ...entry,
+                            scanId: scan.uuid,
+                            commitSha,
+                            modelName: model.modelName,
+                        })),
+                    );
                 }
                 if (findings.length) {
                     // The issues list is cached per organization for 15 minutes.
@@ -780,9 +781,15 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             throw new Error('Security scan job was aborted');
         }
 
-        // Not one area examined, and some failed (the provider down for every
-        // lens): that is a failed scan, never a clean one.
-        if (!coverage.unitsTotal && !result.stoppedByBudget) {
+        // An empty plan can be valid when every candidate was already covered
+        // and this run discovered the complete source set.
+        const fullyCached =
+            scan.mode === 'incremental' &&
+            result.trackedFiles !== undefined &&
+            (result.unchangedFiles ?? 0) > 0 &&
+            result.filesBeyondPlan === 0 &&
+            result.mapFailedLanguages?.length === 0;
+        if (!coverage.unitsTotal && !result.stoppedByBudget && !fullyCached) {
             throw new ScanFailure(
                 'No source files could be planned for examination. This scan provides no security coverage.',
             );
