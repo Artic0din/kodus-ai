@@ -178,7 +178,7 @@ unset KODUS_TOKEN
 
 review_output=$(mktemp)
 trap 'rm -f "$review_output"' EXIT
-npx @kodus/cli review --branch origin/main --format json --fail-on error --output "$review_output"
+npx @kodus/cli review --branch "origin/${KODUS_BASE_BRANCH:-main}" --format json --fail-on error --output "$review_output"
 
 node - "$review_output" <<'NODE'
 const { readFileSync } = require('node:fs');
@@ -193,12 +193,17 @@ NODE
 
 <Tabs>
   <Tab title="GitHub Actions">
+    Use this step in a `pull_request` workflow where the team key is available. The checkout contains the PR head and the target branch history.
+
     ```yaml
     - uses: actions/checkout@v4
       with:
         fetch-depth: 0
+        ref: ${{ github.event.pull_request.head.sha }}
     - name: Kodus Review
+      if: github.event_name == 'pull_request'
       env:
+        KODUS_BASE_BRANCH: ${{ github.base_ref }}
         KODUS_API_URL: ${{ secrets.KODUS_API_URL }}
         KODUS_TEAM_KEY: ${{ secrets.KODUS_TEAM_KEY }}
       run: bash ci/kodus-review.sh
