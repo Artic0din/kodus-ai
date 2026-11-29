@@ -635,9 +635,12 @@ function connectFailureOf(err: unknown): string | undefined {
     if (timedOut) return timedOut;
     const tree = errorTree(err, 0, [], { attempts: false });
     // The deepest error carrying the code: the socket's own, not a wrapper.
-    const coded = tree.findLast((e) =>
-        UNREACHABLE_CODES.has(String((e as { code?: unknown }).code ?? '')),
-    ) as { code?: string; message?: string } | undefined;
+    const coded = tree
+        .slice()
+        .reverse()
+        .find((e) =>
+            UNREACHABLE_CODES.has(String((e as { code?: unknown }).code ?? '')),
+        ) as { code?: string; message?: string } | undefined;
     const sdkConnect = tree.find((e) => {
         const { name, message } = e as { name?: string; message?: string };
         return (
