@@ -1881,11 +1881,11 @@ describe('SecurityScanJobProcessor: incremental scans', () => {
         const params = engine.run.mock.calls[0][0];
         expect(params.mode).toBe('incremental');
         expect(params.coverage).toEqual([{ ...entry, blob: 'b0' }]);
-        expect(scans.findCoverage).toHaveBeenCalledWith('org-1', {
-            platform: 'GITHUB',
-            host: 'github.com',
-            id: 'repo-1',
-        });
+        expect(scans.findCoverage).toHaveBeenCalledWith(
+            'org-1',
+            { platform: 'GITHUB', host: 'github.com', id: 'repo-1' },
+            'openai_compatible:deepseek-v4-flash',
+        );
         expect(scans.recordCoverage).toHaveBeenCalledWith(
             'org-1',
             expect.objectContaining({ id: 'repo-1' }),

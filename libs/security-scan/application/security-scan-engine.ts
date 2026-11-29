@@ -39,7 +39,11 @@ import {
     buildVerifyUserPrompt,
     VERIFY_SYSTEM_PROMPT,
 } from '../domain/scan-prompts';
-import { verifyScanFinding, type ScanVerifier } from './scan-verifier';
+import {
+    verifyScanFinding,
+    type ScanVerdict,
+    type ScanVerifier,
+} from './scan-verifier';
 import { sameRootCause, type RootCauseCall } from './scan-consolidation';
 import {
     heuristicUnits,
@@ -177,7 +181,7 @@ export interface SecurityScanEngineParams {
      * was never read. `full` reads everything again. Default `full`.
      */
     mode?: SecurityScanMode;
-    /** What earlier scans concluded per file and class, tied to blobs. */
+    /** What earlier scans using this model concluded per file and class. */
     coverage?: CoverageEntry[];
     /** Write and run a reproduction test for each finding (needs E2B). */
     reproduce: boolean;
@@ -994,7 +998,7 @@ export class SecurityScanEngine {
         hits: SurfaceHit[],
         finding: ScanFinding,
         signal: AbortSignal,
-    ) {
+    ): Promise<ScanVerdict> {
         const { snippet } = await this.readAround(
             params.sandbox,
             finding.filePath,
@@ -1491,6 +1495,14 @@ export class SecurityScanEngine {
                         (params.deadlineAt && this.now() >= params.deadlineAt)
                     ) {
                         return { findings, aborted: true, ...progressSoFar() };
+                    }
+                    if (verdict.readFiles?.length) {
+                        readByClass[vulnClass] = [
+                            ...new Set([
+                                ...(readByClass[vulnClass] ?? []),
+                                ...verdict.readFiles,
+                            ]),
+                        ];
                     }
                     if (!verdict.keep) {
                         refuted.push({

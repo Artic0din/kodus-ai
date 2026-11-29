@@ -16,9 +16,8 @@ export interface CoverageEntry {
     blob: string;
     evidence: Array<{ file: string; blob: string }>;
     /**
-     * The class was assigned to the file but its lens did not read to the
-     * end (a provider error, the limit): no conclusion, so it never holds and
-     * the next scan reads the class there again.
+     * The lens did not finish or its dependencies could not all be recorded.
+     * The next scan reads the class there again.
      */
     incomplete?: boolean;
     scanId?: string;
@@ -117,22 +116,25 @@ export function coverageEntryOf(params: {
     const blob = params.blobs.get(file);
     if (!blob) return null;
     const seen = new Set<string>([file]);
-    const evidence: CoverageEntry['evidence'] = [];
+    const entry: CoverageEntry = {
+        filePath: file,
+        vulnerabilityClass: params.vulnerabilityClass,
+        blob,
+        evidence: [],
+    };
     for (const raw of params.evidence) {
         const f = normalizeScanPath(raw);
         if (seen.has(f)) continue;
         seen.add(f);
         const b = params.blobs.get(f);
         if (!b) continue;
-        evidence.push({ file: f, blob: b });
-        if (evidence.length >= MAX_EVIDENCE_FILES) break;
+        if (entry.evidence.length === MAX_EVIDENCE_FILES) {
+            entry.incomplete = true;
+            break;
+        }
+        entry.evidence.push({ file: f, blob: b });
     }
-    return {
-        filePath: file,
-        vulnerabilityClass: params.vulnerabilityClass,
-        blob,
-        evidence,
-    };
+    return entry;
 }
 
 /** `git ls-files -s -z` output → path → blob. */

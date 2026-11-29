@@ -11,9 +11,37 @@ const state = (over: Record<string, unknown>) =>
     }) as any;
 
 describe('readScanVerdict', () => {
-    it('reads the verdict tool payload', () => {
+    it('returns the verdict and the files its investigation read', () => {
         const verdict = readScanVerdict(
             state({
+                steps: [
+                    {
+                        message: {
+                            toolCalls: [
+                                {
+                                    name: 'readFile',
+                                    input: { path: './src/guard.ts' },
+                                },
+                                {
+                                    name: 'readFile',
+                                    input: { path: 'src/guard.ts' },
+                                },
+                                {
+                                    name: 'readFile',
+                                    input: { filePath: 'src/policy.ts' },
+                                },
+                                {
+                                    name: 'readFile',
+                                    input: { path: '', file: 'src/access.ts' },
+                                },
+                                {
+                                    name: 'grep',
+                                    input: { path: 'src/other.ts' },
+                                },
+                            ],
+                        },
+                    },
+                ],
                 artifacts: [
                     {
                         type: SCAN_VERIFY_TOOL,
@@ -33,6 +61,7 @@ describe('readScanVerdict', () => {
             assumption: undefined,
             rationale: 'RABBITMQ_DEFAULT_USER replaces guest',
             judged: true,
+            readFiles: ['src/guard.ts', 'src/policy.ts', 'src/access.ts'],
         });
     });
 

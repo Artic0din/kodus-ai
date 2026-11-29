@@ -529,6 +529,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                     ? await this.scans.findCoverage(
                           scan.organizationId,
                           repositoryKey,
+                          model.modelName,
                       )
                     : undefined,
             // The same bug found again keeps the issue it is, whichever
