@@ -262,5 +262,7 @@ Cross-process LISTEN is connected but notifications never arrive. ...
 | `API_PG_DB_DIRECT_HOST` | vazio | Host do PostgreSQL para migrations e LISTEN. Vazio = host pooled |
 | `API_PG_DB_DIRECT_PORT` | `5432` | Porta do host direto |
 | `DATABASE_DIRECT_URL` | vazio | Connection string direta completa; vence a forma por host |
+
+As migrações de analytics leem as variáveis individuais `ANALYTICS_PG_DB_HOST`, `ANALYTICS_PG_DB_PORT`, `ANALYTICS_PG_DB_USERNAME`, `ANALYTICS_PG_DB_PASSWORD` e `ANALYTICS_PG_DB_DATABASE`. Quando essas variáveis não estão definidas, usam as correspondentes `API_PG_ANALYTICS_*` e, na falta delas, `API_PG_DB_*`. Preencha essas variáveis mesmo em uma instalação que configure a conexão principal com `DATABASE_URL` e `DATABASE_DIRECT_URL`.
 | `DB_STATEMENT_TIMEOUT_MS` | `30000` | Tempo máximo de um comando. `0` faz a Kodus não enviar o parâmetro |
 | `DB_IDLE_IN_TRANSACTION_TIMEOUT_MS` | `60000` | Tempo máximo de uma transação parada. `0` faz a Kodus não enviar o parâmetro |

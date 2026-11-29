@@ -22,7 +22,7 @@ PgBouncer 1.26 経由で実行しています。
 | 接続 | 変数 | 用途 | プーラーを指してよいか |
 | --- | --- | --- | --- |
 | プール接続 | `API_PG_DB_HOST`、`API_PG_DB_PORT`(または `DATABASE_URL`) | api・worker・webhooks が実行するすべてのクエリ | はい |
-| 直接接続 | `API_PG_DB_DIRECT_HOST`、`API_PG_DB_DIRECT_PORT`(または `DATABASE_DIRECT_URL`) | データベースのマイグレーションと、worker から api へライブイベントを運ぶ LISTEN 接続 | **いいえ**: PostgreSQL 本体に届く必要があります |
+| 直接接続 | `API_PG_DB_DIRECT_HOST`、`API_PG_DB_DIRECT_PORT`(または `DATABASE_DIRECT_URL`) | データベースのマイグレーションと、worker から api へライブイベントを運ぶ LISTEN 接続 | PostgreSQL 本体、または `kodus_session` などのセッションモードのプールを使います |
 
 直接接続は `API_PG_DB_USERNAME`、`API_PG_DB_PASSWORD`、`API_PG_DB_DATABASE`
 を再利用するため、通常はホストだけを変えます。設定しない場合、Kodus はプーラー
@@ -42,7 +42,7 @@ transaction モードで直接接続が必要な理由:
 ```ini
 [pgbouncer]
 pool_mode = transaction
-; Kodus sets these two limits on each connection (PgBouncer 1.20 or later).
+; Kodus sets these two limits on each connection (PgBouncer 1.26 or later).
 ; Without this line PgBouncer refuses every Kodus connection with
 ; "unsupported startup parameter: statement_timeout".
 track_extra_parameters = statement_timeout,idle_in_transaction_session_timeout
@@ -54,6 +54,8 @@ default_pool_size = 40
 
 プーラーがこれらのパラメーターを追跡できない場合(古い PgBouncer や設定できない
 マネージドプーラー)は、Kodus 側で無効にし、データベースのロールに同等の制限を設定します:
+
+標準の PostgreSQL は両方の設定を `ParameterStatus` で通知しません。新しい PgBouncer では接続開始時の値を適用できます。プール経由の `SHOW` で両方を確認できない場合は、以下のデータベースロールの設定を使ってください。
 
 ```bash
 DB_STATEMENT_TIMEOUT_MS=0
@@ -138,7 +140,7 @@ postgres:
 ```
 
 `poolMode` は `transaction`（既定）または `session` です。`max_client_conn` は
-`autoscaling.maxReplicas` 時のすべての api、worker、webhooks レプリカ分を見込んで
+`autoscaling.maxReplicas` 時のすべての api、worker、worker-analytics、webhooks レプリカ分を見込んで
 設定してください。
 
 ### Helm（自前のプーラー）

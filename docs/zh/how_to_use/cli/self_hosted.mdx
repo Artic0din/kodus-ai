@@ -211,7 +211,7 @@ CLI 将配置存储在 `~/.kodus/config.json` 中：
 
 <AccordionGroup>
   <Accordion title="安全错误：API URL 必须使用 HTTPS 协议">
-    CLI 要求所有非 localhost URL 使用 HTTPS。随后它会回退到默认的 `https://api.kodus.io`，因此在认证之前请先阅读该提示。确保您的自托管实例有有效的 TLS 证书。如果是本地测试，请使用 `http://localhost:<port>`。
+    CLI 要求所有非 localhost URL 使用 HTTPS。如果出现回退到默认地址 `https://api.kodus.io` 的警告，请暂停运行任何调用 API 的命令，包括已配置团队密钥或 Cloudflare Access 凭据的 CI。确认修正后的 URL 再继续。确保您的自托管实例有有效的 TLS 证书。如果是本地测试，请使用 `http://localhost:<port>`。
   </Accordion>
 
   <Accordion title="连接被拒绝或超时">

@@ -80,7 +80,7 @@ Kody skips pull requests whose title contains any of these keywords. Matching is
 Which target branches get automatic reviews.
 
 <Info>
-  **Empty, the default, means only the repository's default branch.** Add entries to review other branches. Once the list has entries, Kody reviews pull requests that match one of them, plus the default branch unless you exclude it with `!`.
+  **An empty list uses the repository's default branch.** If the provider omits the default branch, Kodus uses the pull request's target branch instead. Add entries to review other branches. Once the list has entries, Kody reviews pull requests that match one of them, plus the default branch unless you exclude it with `!`.
 
   Entries are matched against the pull request's **target** branch, except `contains:`:
 

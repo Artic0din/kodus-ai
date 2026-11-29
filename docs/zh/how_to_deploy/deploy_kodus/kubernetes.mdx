@@ -134,6 +134,12 @@ helm dependency build
 helm upgrade kodus . -n kodus -f kodus-values.yaml
 ```
 
+在 OpenShift 上，先加载 OpenShift 覆盖文件，再加载自定义值。
+
+```bash
+helm upgrade kodus . -n kodus -f values-openshift.yaml -f kodus-values.yaml
+```
+
 升级前请备份数据库并保留 Secret。Helm 回滚会恢复之前的部署。数据库迁移需要单独的恢复流程。
 
 ## 验证

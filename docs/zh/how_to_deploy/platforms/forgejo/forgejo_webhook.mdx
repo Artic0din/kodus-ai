@@ -25,7 +25,8 @@ icon: webhook
    - **POST content type**：`application/json`
    - **Trigger on**：**Custom events**，然后选择：
         - Repository events：**Push**
-        - Pull request events：**Modification**、**Synchronized** 和 **Comments**
+        - 拉取请求事件：**Opened**、**Modification**、**Synchronized**（`pull_request`）
+        - 评论事件：**Issue Comments**（`issue_comment`，包括 PR 会话回复）和 **Review Comments**（`pull_request_review_comment`，用于行内审查回复）
    - **Active**：勾选
 
 6. 点击 **Add webhook**

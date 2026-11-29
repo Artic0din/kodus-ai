@@ -80,7 +80,7 @@ Kody omite los pull requests cuyo título contiene alguna de estas palabras clav
 Qué ramas de destino reciben revisiones automáticas.
 
 <Info>
-  **Vacío, el valor predeterminado, significa solo la rama predeterminada del repositorio.** Añade entradas para revisar otras ramas. Una vez que la lista tiene entradas, Kody revisa los pull requests que coinciden con alguna de ellas, más la rama predeterminada salvo que la excluyas con `!`.
+  **Una lista vacía usa la rama predeterminada del repositorio.** Si el proveedor no informa esa rama, Kodus usa la rama de destino del pull request. Añade entradas para revisar otras ramas. Una vez que la lista tiene entradas, Kody revisa los pull requests que coinciden con alguna de ellas, más la rama predeterminada salvo que la excluyas con `!`.
 
   Las entradas se comparan con la rama de **destino** del pull request, excepto `contains:`:
 
@@ -139,7 +139,7 @@ riskReviewRouting:
     riskFound: heavy
 byokModel: '' # empty = inherit (directory -> repository -> the organization's main model)
 pullRequestApprovalActive: false
-approvalPolicies: []
+approvalPolicies: [] # desactiva todas las políticas; omite la clave para conservar las del espacio
 approvalSensitivePaths: []
 isRequestChangesActive: false # not available on GitLab
 showStatusFeedback: true
