@@ -1,3 +1,4 @@
+import { isTransientProviderError } from '../transient-provider-error';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
 import { answeredThreadRootIds } from '@libs/common/utils/codeManagement/answered-review-threads';
 import { assertGitServerUrlAllowed } from '../git-server-url.guard';
@@ -212,6 +213,17 @@ interface GitHubInstallationData {
 
 /** A compare response lists at most this many files, with no way to page. */
 const GITHUB_COMPARE_MAX_FILES = 300;
+
+/**
+ * The patch of a file in a files or compare response. GitHub leaves `patch`
+ * out both when it withholds a diff for size and when there is no diff: a
+ * mode-only change (sent as `modified`), a binary file, a pure rename. Only
+ * the second kind counts no changed line, and it is sent as an empty patch so
+ * the review knows the file has no hunk a line comment could sit on.
+ */
+function patchOf(file: { patch?: string; changes?: number }) {
+    return file.patch ?? (file.changes === 0 ? '' : undefined);
+}
 
 /** Who opened a PR in this many days counts as a recent PR author. */
 const PULL_REQUEST_AUTHORS_WINDOW_DAYS = 60;
@@ -4931,7 +4943,7 @@ export class GithubService
                 additions: file.additions,
                 deletions: file.deletions,
                 changes: file.changes,
-                patch: file.patch,
+                patch: patchOf(file),
             }));
     }
 
@@ -4985,7 +4997,7 @@ export class GithubService
                 additions: file.additions,
                 deletions: file.deletions,
                 changes: file.changes,
-                patch: file.patch,
+                patch: patchOf(file),
             })) as FileChange[];
         } catch (error) {
             // A rate limit is not a missing diff: the caller must not answer it
@@ -5121,7 +5133,7 @@ export class GithubService
             additions: file.additions,
             deletions: file.deletions,
             changes: file.changes,
-            patch: file.patch,
+            patch: patchOf(file),
             previous_filename: file.previous_filename,
             blob_url: file.blob_url,
         }));
@@ -6071,6 +6083,14 @@ This is an experimental feature that generates committable changes. Review the d
                         },
                     });
                 }
+                if (params.throwOnReadError) {
+                    throw Object.assign(
+                        new Error(
+                            'GitHub rate limit open for this installation',
+                        ),
+                        { status: 429 },
+                    );
+                }
                 return undefined;
             }
 
@@ -6177,6 +6197,12 @@ This is an experimental feature that generates committable changes. Review the d
                     error,
                     metadata: { ...params },
                 });
+                if (
+                    params.throwOnReadError &&
+                    isTransientProviderError(error)
+                ) {
+                    throw error;
+                }
             }
         }
     }

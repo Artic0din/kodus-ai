@@ -581,11 +581,6 @@ export const RegisterPageContent = () => {
             const active = document.activeElement;
             if (!(active instanceof HTMLInputElement)) return;
 
-            const rect = active.getBoundingClientRect();
-            const below = rect.bottom - bottom;
-            const above = rect.top - visibleTop();
-            if (below <= 0 && above >= 0) return;
-
             let scroller = active.parentElement;
             while (
                 scroller &&
@@ -594,6 +589,21 @@ export const RegisterPageContent = () => {
                 scroller = scroller.parentElement;
             }
             if (!scroller) return;
+
+            // Measure against the part of the scroll column that is actually
+            // on screen: the column can end before the viewport edge (page
+            // padding), so measuring against the viewport alone left the
+            // field's bottom border clipped by the column.
+            const columnRect = scroller.getBoundingClientRect();
+            const bandTop = Math.max(visibleTop(), columnRect.top);
+            const bandBottom = Math.min(bottom, columnRect.bottom);
+
+            // Positive scrolls the column down, negative up; 16px of margin
+            // either way so the field is not flush with the edge.
+            const rect = active.getBoundingClientRect();
+            const below = rect.bottom - bandBottom;
+            const above = rect.top - bandTop;
+            if (below <= 0 && above >= 0) return;
 
             // The layout viewport keeps its height when the keyboard only
             // shrinks the visual viewport, including for forms that used to fit.

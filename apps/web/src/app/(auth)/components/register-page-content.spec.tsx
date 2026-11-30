@@ -33,6 +33,10 @@ describe("registration keyboard reveal", () => {
                 </div>,
             );
             const scrollArea = screen.getByTestId("form-scroll");
+            // The column spans the layout viewport, as on the real page.
+            jest.spyOn(scrollArea, "getBoundingClientRect").mockReturnValue(
+                new DOMRect(0, 0, 200, window.innerHeight),
+            );
             const input = screen.getByRole("textbox", { name: /email/i });
             const inputTop = viewport.height - 50;
             jest.spyOn(input, "getBoundingClientRect").mockReturnValue(
@@ -78,6 +82,10 @@ describe("registration keyboard reveal", () => {
                 </div>,
             );
             const scrollArea = screen.getByTestId("form-scroll");
+            // The column spans the layout viewport, as on the real page.
+            jest.spyOn(scrollArea, "getBoundingClientRect").mockReturnValue(
+                new DOMRect(0, 0, 200, window.innerHeight),
+            );
             viewport.height -= 250;
             act(() => viewport.dispatchEvent(new Event("resize")));
 
