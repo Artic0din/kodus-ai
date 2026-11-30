@@ -1,6 +1,6 @@
 ---
 name: kodus-cockpit-usage
-description: Use when the user asks for Kodus metrics or spend — delivery metrics (cycle time, deploys, bug ratio, PR size), Kody review metrics (implementation rate, feedback, ignored criticals, rule health), task delivery and code hotspots, or token usage and cost — via `kodus cockpit <tab>` and `kodus usage tokens`.
+description: Use when the user asks for Kodus metrics or spend — delivery metrics (cycle time, lead time, deploy frequency, bug ratio, PR size), Kody review metrics (implementation rate, feedback, ignored criticals, repository or rule health), delivered-as-asked and code hotspots, or token usage and cost by day, PR, developer, review run or model — via `kodus cockpit <tab>` and `kodus usage tokens`.
 ---
 
 # Kodus Cockpit and Token Usage

@@ -53,6 +53,9 @@ disambiguate it with `--`:
 kodus trace -- status
 ```
 
+The subcommands are `enable`, `disable`, `status`, `forget`, `pin` and `ui`.
+"recall" in `kodus trace --help` describes reading; it is not a subcommand.
+
 ## Reading the output
 
 Each decision carries:

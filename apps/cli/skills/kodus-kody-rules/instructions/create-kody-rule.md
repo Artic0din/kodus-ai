@@ -58,38 +58,3 @@ In this case:
 ## Team
 
 Logged in with more than one team, add `--team <name|id>`. With a team key, the key's team is used and `--team` is ignored.
-
-## Structure of a Kody Rule
-
-A Kody Rule typically consists of the following components:
-
-- **Repository ID**: The repository scope where the rule is stored and applied.
-    - Use `global` for shared rules that apply across all repositories.
-- **Title**: A concise title that captures the essence of the rule.
-- **Rule**: A detailed explanation of what the rule is and why it is important.
-- **Severity**: A level indicating the importance of the rule (one of "low", "medium", "high" or "critical").
-    - **Low**: The rule is a suggestion and can be ignored without significant consequences.
-    - **Medium**: The rule should be followed, but violations are not critical. Default severity level.
-    - **High**: The rule is important and should be followed to avoid potential issues.
-    - **Critical**: The rule is essential and must be followed to prevent severe issues or failures.
-- **Scope**: The level at which the rule applies (one of "pull-request" or "file").
-    - **Pull Request**: The rule applies to the entire pull request and is evaluated based on the overall changes in the PR.
-    - **File**: The rule applies to individual files and is evaluated on a per-file basis. Default scope level.
-- **Status**: `active` (enforced in reviews) or `paused` (kept, not enforced).
-- **Path**: An optional glob pattern indicating which files the rule applies to.
-    - For example, `src/**/*.js` would apply the rule to all JavaScript files in the `src` directory and its subdirectories.
-    - Default is all files, `**/*`.
-
-## Example of a Kody Rule
-
-**Title**: Use Async/Await for Asynchronous Operations
-
-**Rule**: Ensure that all asynchronous operations in the codebase use async/await syntax for better readability and error handling. Avoid using raw Promises or callback functions for asynchronous code.
-
-**Severity**: High
-
-**Scope**: File
-
-**Path**: `**/*.ts`
-
-**Repository ID**: `global`
