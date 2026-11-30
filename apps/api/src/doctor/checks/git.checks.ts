@@ -223,19 +223,26 @@ export function gitAccessCheck(deps: GitDeps): DoctorCheck {
                     const deliveredHere = !!delivered?.repositoryIds.has(
                         repo.id,
                     );
+                    // A full sample can hold only a busier repository's events,
+                    // so missing from it proves no more than an unreadable one.
+                    const sample =
+                        !deliveredHere &&
+                        (delivered?.platformEvents ?? 0) >= WEBHOOK_EVENTS_CAP
+                            ? null
+                            : delivered;
                     if (d.hook === 'stale') {
                         (deliveredHere
                             ? staleButDelivered
-                            : !delivered
+                            : !sample
                               ? staleUnreadable
                               : hookStale
                         ).push(repo.name);
-                    } else if (d.hook === 'missing' && !delivered) {
+                    } else if (d.hook === 'missing' && !sample) {
                         hookUnreadable.push(repo.name);
-                    } else if (d.hook === 'app-level' && !delivered) {
+                    } else if (d.hook === 'app-level' && !sample) {
                         appUnreadable.push(repo.name);
                     } else if (d.hook === 'missing' && !deliveredHere) {
-                        (delivered!.platformEvents
+                        (sample!.platformEvents
                             ? hookUncovered
                             : hookMissing
                         ).push(repo.name);
