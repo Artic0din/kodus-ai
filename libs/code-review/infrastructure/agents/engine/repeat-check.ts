@@ -525,7 +525,6 @@ function parseVerdicts(
         if (!Number.isInteger(n) || n < 0 || n >= batch.length) continue;
         if (e.verdict === 'different_problem') {
             decided.add(n);
-            if (e.verdict === 'new_place') newPlace.add(n);
             continue;
         }
         // Only an id offered for THAT finding counts.
@@ -534,6 +533,7 @@ function parseVerdicts(
         if (!earlier) continue;
         if (e.verdict === 'new_place') {
             decided.add(n);
+            newPlace.add(n);
         } else if (e.verdict === 'same_occurrence') {
             decided.add(n);
             if (!repeats.has(n)) repeats.set(n, earlier);
