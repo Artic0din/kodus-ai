@@ -1,6 +1,6 @@
 ---
 name: kodus-sso-e2e
-description: Use when the user wants to validate the Kodus SSO flow end-to-end (cookie-domain regression for self-hosted, Bug 1 force-dynamic, SAML round-trip via Keycloak), confirm the SSO test still passes after changes, or regression-check before merging code that touches `auth.controller.ts`, `derive-sso-cookie-domain.ts`, `apps/web/src/app/(auth)/sso-callback/page.tsx`, or `libs/ee/sso/`. Also triggers on phrases like "test SSO", "validate SSO", "SSO regression", "rodar teste de SSO", "verificar SSO", "SSO selfhosted vs cloud".
+description: Use when the user wants to validate the Kodus SSO flow end-to-end (cookie-domain regression for self-hosted, Bug 1 force-dynamic, SAML round-trip via Keycloak), confirm the SSO test still passes after changes, or regression-check before merging code that touches `auth.controller.ts`, `derive-sso-cookie-domain.ts`, `apps/web/src/app/(auth)/sso-callback/page.tsx`, or `libs/ee/sso/`, including comparing self-hosted and cloud SSO.
 ---
 
 # Kodus SSO E2E Test
@@ -24,7 +24,7 @@ and which failed, with the exact failure surface.
 ## When NOT to use
 
 - Routine "is the test green" question → run only the test layer (no
-  Docker, no browser): just `yarn test apps/api/src/utils/__tests__/derive-sso-cookie-domain.spec.ts apps/api/src/controllers/__tests__/auth.controller.sso-cookie.spec.ts`.
+  Docker, no browser): just `pnpm run test apps/api/src/utils/__tests__/derive-sso-cookie-domain.spec.ts apps/api/src/controllers/__tests__/auth.controller.sso-cookie.spec.ts`.
 - The user is asking about SSO **architecture** or **code review** —
   this skill executes tests, it doesn't analyse code.
 - CI: this skill needs sudo for mkcert and (optionally) a browser. Not
@@ -54,7 +54,7 @@ if anything is missing rather than failing mid-run:
 ```sh
 # Dev backing services up?
 docker ps --format '{{.Names}}' | grep -qE '^(db_postgres|mongodb|rabbitmq)$' \
-    || echo "ERROR: run 'yarn docker:start' first"
+    || echo "ERROR: run 'pnpm run docker:start' first"
 
 # Production images of API + Web built?
 docker image inspect kodus-api:sso-e2e >/dev/null 2>&1 \
@@ -190,36 +190,9 @@ rm -rf .tmp/sso-e2e-*
 
 By default, leave the stack running so the user can poke at it.
 
-## Common failure modes + fixes
+## Failure modes and hard rules
 
-Refer to `scripts/sso-e2e/AGENTS.md` for the full troubleshooting
-catalogue. The most frequent ones:
-
-- **"Invalid redirect uri" from Keycloak** → ACS URL mismatch. Compare
-  the URL in the Keycloak error page with what the controller emits in
-  `libs/ee/sso/strategies/saml-auth.strategy.ts` (uses `API_URL` env).
-  Re-run `bootstrap-keycloak.sh` to update.
-- **"Network error while requesting…" on `/setup`** → Web container
-  can't reach API over TLS. Confirm `NODE_EXTRA_CA_CERTS` is mounted
-  (compose `kodus-web.volumes` should include the mkcert CAROOT).
-- **Cookie not stored in browser** → likely `secure: true` over http.
-  This stack uses Caddy + mkcert specifically to avoid that. If you
-  see this, something broke the TLS layer.
-- **Front-end shows password prompt instead of "Continue with SSO"**
-  → `sso_config.active=false`. The bootstrap seeds it as false (the
-  API rejects `active: true` without a connection-test session).
-  Either bypass the front-end gate by navigating to
-  `/auth/sso/login/<orgId>` directly, or run a connection test via the
-  admin UI / `UPDATE sso_config SET active = true` for demo purposes.
-
-## Hard rules
-
-- **Never** commit `.tmp/sso-e2e-*` files.
-- **Never** commit `apps/web/.env.production` (Bug 1 negative-test artifact).
-- **Never** leave instrumentation `console.log` in `auth.controller.ts`
-  if you added it for Method A debugging.
-- **Never** silently widen the cookie-domain algorithm to permit
-  public-suffix scopes (`.io`, `.com`, `.co.uk`). The 2-label minimum
-  is a deliberate safeguard.
-- **Never** run `mkcert -install` yourself — it requires sudo and
-  must be the user's explicit decision.
+Read `scripts/sso-e2e/AGENTS.md` when a run fails or before you change
+anything in the setup. It holds the failure-mode catalogue, the bypass
+cheat-sheet, and the hard rules (what never gets committed, the
+cookie-domain safeguard, and leaving `mkcert -install` to the user).

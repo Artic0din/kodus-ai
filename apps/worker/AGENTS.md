@@ -4,9 +4,9 @@ NestJS application context (no HTTP server) that consumes async jobs from Rabbit
 
 ## What Agents Get Wrong
 
-- This is NOT a Bull/BullMQ worker. It uses **`@golevelup/nestjs-rabbitmq`** with `@RabbitSubscribe()` decorators
+- Jobs are consumed with **`@golevelup/nestjs-rabbitmq`** via `@RabbitSubscribe()` decorators
 - RabbitMQ requires the **delayed message exchange plugin** — without it, retry with backoff won't work
-- All queues are **quorum queues** (durable, HA) — not classic queues
+- All queues are **quorum queues** (durable, HA)
 - Idempotency uses **inbox pattern** (`inboxRepository.claim()`) — always check before processing
 - Error handling: handlers ACK immediately, errors trigger retry via delayed exchange. Jobs must be marked FAILED in DB on error (prevents stuck PENDING)
 - Outbox relay runs as a continuous polling loop (not cron), started on `onApplicationBootstrap()`

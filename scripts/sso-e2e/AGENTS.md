@@ -104,14 +104,16 @@ if (ssoResponse?.active && ssoResponse.organizationId) setStep("sso-choice");
 ```
 The bootstrap script seeds `active: false` because the API rejects
 `active: true` without a successful connection-test session. To
-demonstrate the user-facing button you have two choices:
+demonstrate the user-facing button you have three choices:
 
 - Bypass the gate by navigating to `/auth/sso/login/<orgId>` directly
   (`run.sh` instructions do this — exercises the same code path).
+- Pass a connection test in the admin UI, then turn SSO on there (the
+  production path).
 - Patch the DB directly (`UPDATE sso_config SET active = true`) only
   for demo runs that need the front-end button visible.
 
-Both are documented bypasses, **not bugs**. Don't "fix" the gate to
+The first and third are documented bypasses, **not bugs**. Don't "fix" the gate to
 allow `active: true` without a test session — that's a deliberate
 production safeguard.
 
@@ -131,6 +133,11 @@ When applying any of these, leave a brief comment so the next person
 knows it's intentional. Always revert before commit.
 
 ## Common failure modes when modifying
+
+- **"Network error while requesting…" on `/setup`** → the web
+  container can't reach the API over TLS. Confirm
+  `NODE_EXTRA_CA_CERTS` is mounted (see "Web container needs
+  `NODE_EXTRA_CA_CERTS`" above).
 
 - **"Invalid redirect uri" from Keycloak** → ACS URL in SAMLRequest
   doesn't match the redirectUri registered on the SAML client. Check
@@ -161,6 +168,14 @@ third (e.g. `internal.acme.local`) requires:
 
 If you find yourself doing this often, consider promoting
 `SSO_E2E_DOMAIN` to a list and templating these three places.
+
+## Hard rules
+
+- Keep the cookie-domain algorithm's 2-label minimum: it blocks
+  single-label scopes (`.io`, `.com`). It is not public-suffix
+  validation: `kodus.co.uk` + `another.co.uk` yields `.co.uk`, an
+  accepted risk pinned in `derive-sso-cookie-domain.spec.ts`.
+- `mkcert -install` needs sudo: ask the user to run it.
 
 ## Commit hygiene
 

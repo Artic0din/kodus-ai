@@ -1,6 +1,6 @@
 ---
 name: benchmark
-description: Run the code review benchmark pipeline — create PRs, extract results from MongoDB, judge with Sonnet against 136 golden comments (50 PRs across Sentry, Grafana, Cal.com, Discourse, Keycloak), and compute precision/recall/F1 scores.
+description: Run the code review benchmark — create benchmark PRs, extract Kodus suggestions from MongoDB, judge them against the withmartian golden comments, and report precision, recall and F1.
 ---
 
 # Code Review Benchmark
@@ -8,8 +8,7 @@ description: Run the code review benchmark pipeline — create PRs, extract resu
 ## Overview
 
 Evaluates Kodus code review quality against golden comments from withmartian/code-review-benchmark.
-
-**Dataset:** 50 PRs, 136 golden comments, 5 repos (Sentry, Grafana, Cal.com, Discourse, Keycloak)
+The dataset (repos, PR count, golden comments) is described in `scripts/benchmark/README.md`.
 
 ## Quick Start
 
@@ -44,7 +43,7 @@ Parse arguments after `/benchmark`:
 
 After running, tell the user to wait for reviews to finish and check progress:
 ```bash
-docker logs 1cf0a7d802e5_kodus_worker --since 30s 2>&1 | grep -c AGENT
+docker logs kodus_worker --since 30s 2>&1 | grep -c AGENT
 ```
 When it returns 0 for two checks in a row, reviews are done.
 
@@ -133,15 +132,13 @@ This forks from `ai-code-review-evaluation`, pushes all branches, and generates 
 - **Recall** — Of all known bugs, what % did Kodus find?
 - **F1** — Harmonic mean. Balanced score.
 
-Context: Top tools on this benchmark score F1 0.15-0.30. Recall of 0.20+ is competitive.
-
 ## Troubleshooting
 
 | Problem | Fix |
 |---------|-----|
 | Worker not processing | Check `docker logs` for errors, clean inbox: `DELETE FROM kodus_workflow.inbox_messages WHERE status = 'PROCESSING'` |
 | RabbitMQ disk alarm | `docker exec rabbitmq rabbitmqctl set_disk_free_limit "1GB"` |
-| Sandboxes filling disk | `docker exec worker rm -rf /tmp/kodus-sandbox-*` |
+| Sandboxes filling disk | `docker exec kodus_worker rm -rf /tmp/kodus-sandbox-*` |
 | 401 from Sonnet judge | Check `API_ANTHROPIC_API_KEY` in `.env` — the script loads it automatically |
 | PRs not created | Some branches may already have open PRs — script skips those |
 | Wrong PR mapping | Extraction matches by branch name (`headBranchRef`), not PR number |
