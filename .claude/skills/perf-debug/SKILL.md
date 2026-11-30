@@ -13,9 +13,12 @@ pull-requests, settings and cockpit screens.
 
 1. **Open the screen** — Playwright (`mcp__plugin_playwright_playwright__*`) or
    Chrome MCP. App is auth-gated; `/` is 404 post-Next16, log in at `/sign-in`
-   (email → Continue → password). Test user: `Novus@teste.com` (org
-   `aae1c003-…` has real data). Reset its password via Postgres if needed
-   (bcryptjs hash; see the memory).
+   (email → Continue → password) as a local user whose org has data. To set
+   its password, hash one in the API container
+   (`docker exec kodus_api node -e "console.log(require('bcryptjs').hashSync('<pw>', 10))"`)
+   and `UPDATE users SET password = '<hash>' WHERE email = '<email>'`. The
+   hash contains `$`: run the SQL from an interactive `psql` session, not a
+   double-quoted `psql -c "…"`.
 
 2. **Observe — never trust the first load.** Capture `browser_console_messages`
    (errors) + `browser_network_requests` (fan-out). **Reload 2× on a settled
@@ -46,7 +49,7 @@ pull-requests, settings and cockpit screens.
    - Mongo: `docker exec mongodb mongosh "mongodb://kodusdev:<pass>@localhost:27017/<db>?authSource=admin"`.
      `db.<coll>.getIndexes()` (watch for **partial indexes** matching the
      filter), `.explain("executionStats")` — compare `totalKeysExamined` vs
-     `nReturned`. See the `mongodb-query-optimizer` skill for deeper analysis.
+     `nReturned`.
    - Kodus DB is generally **well-indexed**; the real backend wins are usually
      algorithmic (keyset vs OFFSET) or caching — and only reproduce at prod
      scale (dev DB is tiny), so prepare the patch and validate in staging.
@@ -75,7 +78,3 @@ pull-requests, settings and cockpit screens.
   cached; bust the cache (uncached filter combo) to observe the real load.
 - **Healthcheck false-unhealthy** — `kodus_web` pings `/` (404 post-Next16) so
   it shows "unhealthy" while working.
-
-## Reference
-See memory `reference_perf_debug_flow` for the condensed version and
-`project_frontend_perf_next16` for the concrete fixes shipped with this flow.
