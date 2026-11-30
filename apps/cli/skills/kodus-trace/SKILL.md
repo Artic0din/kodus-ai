@@ -16,7 +16,7 @@ is the fastest way to find out what a teammate decided about a module months ago
 
 ## When to use this
 
-Call recall **before editing**, not after:
+Read the trace **before editing**, not after:
 
 - Before your first edit in a directory you have not touched this session.
 - When the user asks why something is the way it is.
@@ -24,12 +24,12 @@ Call recall **before editing**, not after:
   recorded tradeoff.
 - When you are choosing between two approaches in an area someone else owns.
 
-Do **not** call it for a file you already recalled this session, and do not call
-it in a repository where `kodus trace status` reports nothing captured.
+Read each path once per session, and only in a repository where
+`kodus trace status` reports captured sessions.
 
 ## Reading
 
-Reading needs no subcommand. Paths are positional on the group itself:
+Reading takes no subcommand: pass the paths straight to `kodus trace`.
 
 ```bash
 kodus trace src/billing/invoice.ts
@@ -52,9 +52,6 @@ disambiguate it with `--`:
 ```bash
 kodus trace -- status
 ```
-
-Do not invent a `recall` subcommand — it does not exist, and reading needs no
-verb.
 
 ## Reading the output
 

@@ -9,7 +9,7 @@ description: Use when the user wants to see or change how Kody reviews code (Set
 
 Read and change the code review settings the web app shows under Settings > Code Review, without opening the browser: review cadence, base branches, ignored paths, approval policy, categories and their instructions, severity filter and limits, PR summary, custom prompt, Kody Rules learning, Business Logic options, linked repositories, and the review model.
 
-Run the commands yourself on the user's behalf; do not hand them commands to run.
+Run the commands yourself on the user's behalf.
 
 ## Trigger Hints
 
@@ -107,57 +107,13 @@ kodus config remote model unset . --json
 - Always pass `--json` and summarize: what changed, at which level, and anything that still overrides it.
 - When the user asks "what is X set to", answer with the value and where it comes from ("high, set on this repository; global is medium").
 
-## Custom messages
+## Messages, language, and skills & docs
 
-What Kody posts when a review starts, ends or fails, and how its comments show up. Same levels as the settings (`global`, a repository, `--directory`).
+Read the file for the branch the user asked about:
 
-```bash
-kodus config remote messages fields --json
-kodus config remote messages show . --json
-kodus config remote messages set . start.content "Kody is reviewing this PR" --json
-kodus config remote messages set . start.content --from-file start-message.md --json
-kodus config remote messages set . end.status off --json
-kodus config remote messages set global hideComments true --json
-kodus config remote messages unset . start.content --json
-```
-
-- Fields: `start.content`, `start.status`, `end.content`, `end.status`, `error.content`, `hideComments`, `suggestionCopyPrompt`.
-- `start.status` and `end.status` take `every_push`, `only_when_opened` or `off` (`off` keeps the text for later).
-- `error.content` is appended below Kody's default comment when a review fails. Setting it turns it on; an empty value posts only the default comment. It has no status.
-- `hideComments` (GitHub only) posts Kody's review comments collapsed. `suggestionCopyPrompt` adds a prompt to each suggestion the developer can paste into an AI assistant.
-- `set` and `unset` take the repository explicitly (`.` for the current one).
-
-## Review language
-
-A team setting: it covers every repository and directory of the team.
-
-```bash
-kodus config remote language list --json
-kodus config remote language show --json
-kodus config remote language set pt-BR --json
-```
-
-`set` takes the code (`pt-BR`) or the name (`Portuguese (Brazil)`).
-
-## Skills & docs
-
-Guides that live in the repository (a skill is a folder with a `SKILL.md`, a doc is a Markdown file) that the main review and custom agents follow. They are read from each pull request's target branch; skills open on demand, docs load whole, scripts never run.
-
-```bash
-kodus config remote skills list . --json
-kodus config remote skills discover . --json
-kodus config remote skills add . docs/payments.md .claude/skills/ledger --link main-review --json
-kodus config remote skills link . docs/payments.md security-reviewer --json
-kodus config remote skills unlink . docs/payments.md main-review --json
-kodus config remote skills remove . docs/payments.md --json
-```
-
-- `list` shows each item, who follows it (`followedBy`), and, for a repository, whether it exists on the default branch with its issues (`report`). At `global` nothing is read: the paths apply to every repository.
-- `discover` lists what was found on the default branch and is not added yet. A candidate with `kodyRuleSource: true` also feeds Kody Rules; linking it can make the same rule comment twice, so say so.
-- An item nothing follows does nothing. `add` without `--link` registers it only; link it to `main-review` or an agent (`--link` is repeatable).
-- At a directory, items inherited from the repository are listed under `inherited`; change them without `--directory`.
-- A conflict ("Someone else changed these skills and docs…") means someone saved in between: run the command again; nothing was saved.
-- Linking to a single agent is also available as `kodus agents update <agent> --skill/--doc`.
+- [custom-messages.md](custom-messages.md): what Kody posts when a review starts, ends or fails, and how its comments show up (`kodus config remote messages`).
+- [review-language.md](review-language.md): the team's review language (`kodus config remote language`).
+- [skills-and-docs.md](skills-and-docs.md): the skills and docs the review and custom agents follow (`kodus config remote skills`).
 
 ## Not Covered Here
 

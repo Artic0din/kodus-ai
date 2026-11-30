@@ -26,14 +26,6 @@ Run Kodus business-rules validation from the current repository diff only.
     - `--task-url <url>` or `--task-id <id>`
     - Do not pass both.
 
-## When to Use
-
-- The user asks for business-validation, business validation, business rules validation, or acceptance-criteria validation
-- The user wants to check local implementation vs task requirements
-- The user mentions local business validation or `kodus pr business-validation`
-
-Do not use this skill as a substitute for `kodus review`. Local review and business-rules validation are different flows.
-
 ## Workflow
 
 1. Choose the local scope.
@@ -41,26 +33,26 @@ Do not use this skill as a substitute for `kodus review`. Local review and busin
 - Default working tree diff when no scope flag is provided.
 - Use only one of `--staged`, `--branch`, `--commit`, or `[files...]`.
 
-2. Build and run the command.
+2. Build and run the command. Add `--format json` (or `--agent`) whenever you will act on the result.
 
 Examples:
 
 ```bash
-kodus pr business-validation
-kodus pr business-validation --staged --task-id KC-1441
-kodus pr business-validation --branch main --task-id KC-1441
-kodus pr business-validation --commit HEAD~1 --task-id KC-1441
-kodus pr business-validation src/service.ts src/use-case.ts --task-id KC-1441
+kodus pr business-validation --format json
+kodus pr business-validation --staged --task-id KC-1441 --format json
+kodus pr business-validation --branch main --task-id KC-1441 --format json
+kodus pr business-validation --commit HEAD~1 --task-id KC-1441 --format json
+kodus pr business-validation src/service.ts src/use-case.ts --task-id KC-1441 --format json
 ```
 
 3. Interpret the result.
 
 - `Mode: local diff` means validation over the provided local diff scope.
-- To act on the result, add `--format json` (or `--agent`): it prints the verdict structured, with `passed`, and per task each requirement's `state` (`met`, `partial`, `missing`, `check_manually`), `evidence` and the `action` to take.
+- With `--format json` (or `--agent`) the verdict is structured: `passed`, and per task each requirement's `state` (`met`, `partial`, `missing`, `check_manually`), `evidence` and the `action` to take.
 - If output says missing MCP/task context, report that directly and request integration/context setup.
 
 ## Notes
 
-- `kodus review` does not trigger this flow.
+- This is a separate flow from `kodus review`, which does not trigger it.
 - Prefer `--task-id` or `--task-url` when the task is not obvious from local context.
 - `KC-1441`-style keys are valid.
