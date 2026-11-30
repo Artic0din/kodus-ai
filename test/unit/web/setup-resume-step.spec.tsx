@@ -8,7 +8,11 @@ const mockCookies: Record<string, string> = {};
 const mockReplace = jest.fn();
 const mockRemoveQueries = jest.fn();
 const mockSearchParams = new URLSearchParams();
-let mockTeamId = 'new-team';
+let mockTeamId: string | undefined = 'new-team';
+let mockTeams = [
+    { uuid: 'onboarded', status: 'active' },
+    { uuid: 'new-team', status: 'active' },
+];
 
 const mockNavigation = {
     redirect: (href: string) => mockRedirect(href),
@@ -75,6 +79,9 @@ const mockHeaders = {
     }),
 };
 jest.mock('next/headers', () => mockHeaders);
+jest.mock('@services/teams/fetch', () => ({
+    getTeams: async () => mockTeams,
+}));
 jest.doMock(
     require.resolve('next/headers', { paths: [`${process.cwd()}/apps/web`] }),
     () => mockHeaders,
@@ -109,6 +116,20 @@ it("resumes the selected team's own setup progress", async () => {
         'redirect:/setup/choosing-repositories',
     );
 });
+
+it.each([
+    ['no team is selected', undefined],
+    ['the selected team is gone', 'deleted-team'],
+])(
+    "resumes the first team's progress when %s, as the tracker saves it",
+    async (_, selected) => {
+        mockCookies[getSetupCookieName('user-1', 'onboarded')] =
+            '/setup/review-mode';
+        mockTeamId = selected;
+
+        await expect(Setup()).rejects.toThrow('redirect:/setup/review-mode');
+    },
+);
 
 it("clears the signed-out user's setup progress even without a selected team", async () => {
     const selected = getSetupCookieName('user-1', 'new-team');
