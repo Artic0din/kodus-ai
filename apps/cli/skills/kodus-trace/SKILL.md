@@ -25,7 +25,7 @@ Read the trace **before editing**, not after:
 - When you are choosing between two approaches in an area someone else owns.
 
 Read each path once per session, and only in a repository where
-`kodus trace status` reports captured sessions.
+`kodus trace status` reports captured sessions or recorded decisions.
 
 ## Reading
 
