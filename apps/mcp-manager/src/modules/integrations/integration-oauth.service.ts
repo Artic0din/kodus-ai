@@ -459,8 +459,12 @@ export class IntegrationOAuthService {
 
         // The stored row wins over the queued request: a reconnect can keep
         // the token strings yet change their expiry or client settings. The
-        // request still fills what the row lacks (a client secret from config).
-        const source = { ...oauthState, ...storedState };
+        // request fills what the row lacks (a client secret from config) only
+        // for the same client, never pairing a new client with an old secret.
+        const source =
+            !storedState.clientId || storedState.clientId === oauthState.clientId
+                ? { ...oauthState, ...storedState }
+                : storedState;
         try {
             const newTokens = await checkAndRefreshOAuth(
                 source.asMetadata!.token_endpoint,
