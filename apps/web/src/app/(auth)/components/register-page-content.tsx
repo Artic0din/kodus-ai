@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Button } from "@components/ui/button";
 import { FormControl } from "@components/ui/form-control";
 import { Heading } from "@components/ui/heading";
@@ -9,6 +9,7 @@ import { Link } from "@components/ui/link";
 import { MultiStep, useMultiStep } from "@components/ui/multi-step";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useDebouncedCallback } from "@hooks/use-debounced-callback";
+import { isAxiosError } from "axios";
 import {
     ArrowLeft,
     ArrowRight,
@@ -17,7 +18,6 @@ import {
     EyeClosed,
     LogInIcon,
 } from "lucide-react";
-import { isAxiosError } from "axios";
 import { signIn } from "next-auth/react";
 import {
     Controller,
@@ -537,6 +537,106 @@ export const RegisterPageContent = () => {
             confirmPassword: "",
         },
     });
+
+    // When an on-screen keyboard opens, the focused field can end up behind
+    // it. iOS Safari and Chrome for Android shrink only the visual viewport,
+    // so scrollIntoView() sees nothing clipped; scroll the form's scroll
+    // column by however far the field sits outside the visible area instead
+    // (below it, or above it when the browser's own reveal overshoots).
+    // On a shrink, or on a focus change while the keyboard is open, so a
+    // later URL-bar or rotation resize does not snap the column back to a
+    // field that still has focus.
+    useEffect(() => {
+        const viewport = window.visualViewport;
+        const target = viewport ?? window;
+        const visibleTop = () => (viewport ? viewport.offsetTop : 0);
+        const visibleBottom = () =>
+            viewport
+                ? viewport.offsetTop + viewport.height
+                : window.innerHeight;
+        let previousBottom = visibleBottom();
+        let padded:
+            | {
+                  scroller: HTMLElement;
+                  inlinePadding: string;
+                  basePadding: string;
+              }
+            | undefined;
+
+        const restorePadding = () => {
+            if (padded) {
+                padded.scroller.style.paddingBottom = padded.inlinePadding;
+                padded = undefined;
+            }
+        };
+
+        const overlapAt = (bottom: number) =>
+            viewport?.scale === 1
+                ? Math.max(0, window.innerHeight - bottom)
+                : 0;
+
+        const reveal = () => {
+            const bottom = visibleBottom();
+            const overlap = overlapAt(bottom);
+            const active = document.activeElement;
+            if (!(active instanceof HTMLInputElement)) return;
+
+            const rect = active.getBoundingClientRect();
+            const below = rect.bottom - bottom;
+            const above = rect.top - visibleTop();
+            if (below <= 0 && above >= 0) return;
+
+            let scroller = active.parentElement;
+            while (
+                scroller &&
+                !/^(auto|scroll)$/.test(getComputedStyle(scroller).overflowY)
+            ) {
+                scroller = scroller.parentElement;
+            }
+            if (!scroller) return;
+
+            // The layout viewport keeps its height when the keyboard only
+            // shrinks the visual viewport, including for forms that used to fit.
+            if (overlap > 0 && below > 0) {
+                if (padded?.scroller !== scroller) {
+                    restorePadding();
+                    padded = {
+                        scroller,
+                        inlinePadding: scroller.style.paddingBottom,
+                        basePadding:
+                            getComputedStyle(scroller).paddingBottom || "0px",
+                    };
+                }
+                scroller.style.paddingBottom = `calc(${padded.basePadding} + ${overlap}px)`;
+            }
+            scroller.scrollTop += below > 0 ? below + 16 : above - 16;
+        };
+
+        const onResize = () => {
+            const bottom = visibleBottom();
+            const shrank = bottom < previousBottom;
+            previousBottom = bottom;
+            if (overlapAt(bottom) === 0) restorePadding();
+            if (shrank) reveal();
+        };
+
+        // Moving to another field with the keyboard open resizes nothing.
+        // After a frame, so the browser's own reveal has already run.
+        let frame = 0;
+        const onFocusIn = () => {
+            if (overlapAt(visibleBottom()) > 0)
+                frame = requestAnimationFrame(reveal);
+        };
+
+        target.addEventListener("resize", onResize);
+        document.addEventListener("focusin", onFocusIn);
+        return () => {
+            target.removeEventListener("resize", onResize);
+            document.removeEventListener("focusin", onFocusIn);
+            cancelAnimationFrame(frame);
+            restorePadding();
+        };
+    }, []);
 
     return (
         <FormProvider {...form}>

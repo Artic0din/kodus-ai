@@ -376,6 +376,17 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
         prNumber: number;
     }): Promise<PullRequestReviewComment[] | null>;
 
+    /**
+     * The ids of Kody's root comments whose thread has at least one reply, in
+     * the format `suggestion.comment.id` is saved in. Null when the host could
+     * not be read. OPTIONAL: Forgejo has no reply threads.
+     */
+    getAnsweredReviewThreadRootIds?(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: Partial<Repository>;
+        prNumber: number;
+    }): Promise<Set<string> | null>;
+
     getListOfValidReviews(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: Partial<Repository>;
@@ -393,6 +404,14 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
         // Fail rather than answer [] when the provider cannot tell "no recent
         // author" from "not loaded yet". For callers that revoke on absence.
         requireLoaded?: boolean;
+    }): Promise<PullRequestAuthor[]>;
+
+    // Which of these ids opened a pull request on the configured repositories
+    // in the recent window, asked of the provider rather than stored PRs.
+    // Optional: providers without it cannot confirm absence this way.
+    findRecentPullRequestAuthors?(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        authorIds: string[];
     }): Promise<PullRequestAuthor[]>;
 
     checkIfPullRequestShouldBeApproved(params: {

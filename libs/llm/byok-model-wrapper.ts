@@ -26,10 +26,14 @@ import {
     readProviderUsage,
 } from '@libs/llm/ai-sdk-usage';
 import { admitRequest, meterAdmitsRequests } from '@libs/llm/usage-meter';
-import { reasoningBudgetFrom } from '@libs/llm/reasoning-budget';
+import {
+    budgetAddedToAnswerCap,
+    optionsNamespace,
+} from '@libs/llm/answer-cap-budget';
 import {
     attachClassification,
     classifyLLMError,
+    providerRetryDelayMs,
     extractHttpStatus,
     LlmErrorCategory,
     type ClassifiedErrorInfo,
@@ -44,69 +48,8 @@ import {
     withoutRefusedFields,
     withReasoningOff,
 } from '@libs/llm/rejected-reasoning-field';
-import { REGISTRY } from '@libs/llm/providers/kernel/registry';
 
 const logger = createLogger('ByokModelWrapper');
-
-/**
- * Adapters that send max_tokens = answer cap + reasoning budget, read in
- * their source: @ai-sdk/anthropic (`maxTokens + thinkingBudget`) and
- * @ai-sdk/amazon-bedrock (`maxTokens += thinkingBudget`). Others hold the
- * reasoning inside the answer cap (OpenAI, Gemini).
- */
-const ADDS_BUDGET_TO_ANSWER_CAP = new Set(['anthropic', 'amazonBedrock']);
-
-/**
- * The reasoning budget a request adds on top of its answer cap: read only from
- * the options the served adapter parses, and only for an adapter that adds it.
- * An adapter parses its own key, or else a legacy alias (Bedrock's `bedrock`),
- * so the first of them present is the one sent.
- */
-function budgetAddedToAnswerCap(
-    providerOptions: Record<string, unknown> | undefined,
-    slot: NormalizedModel | undefined,
-    namespace: string | undefined,
-): number | undefined {
-    if (!namespace || !ADDS_BUDGET_TO_ANSWER_CAP.has(namespace)) {
-        return undefined;
-    }
-    const aliases =
-        REGISTRY.get(slot!.provider).providerOptionsNamespaceAliases?.(
-            slot!.provider,
-        ) ?? [];
-    const parsed = [namespace, ...aliases].find(
-        (key) => providerOptions?.[key] != null,
-    );
-    if (!parsed) {
-        return undefined;
-    }
-    const options = providerOptions![parsed] as Record<string, unknown>;
-    const budget = reasoningBudgetFrom(options);
-    if (budget !== undefined) {
-        return budget;
-    }
-    // Thinking enabled with no budget: @ai-sdk/anthropic sends its default
-    // budget, 1024, on top of the answer cap all the same.
-    const thinking = (options as { thinking?: { type?: unknown } }).thinking;
-    return namespace === 'anthropic' && thinking?.type === 'enabled'
-        ? ANTHROPIC_DEFAULT_THINKING_BUDGET
-        : undefined;
-}
-
-/** What @ai-sdk/anthropic budgets for thinking enabled without a budget. */
-const ANTHROPIC_DEFAULT_THINKING_BUDGET = 1024;
-
-/** The provider-options key the slot's adapter reads, so an effort the call
- *  never carried can be added there when the upstream asks for it. */
-function optionsNamespace(
-    slot: NormalizedModel | undefined,
-): string | undefined {
-    if (!slot?.provider || !REGISTRY.has(slot.provider)) return undefined;
-    return REGISTRY.get(slot.provider).providerOptionsNamespace?.(
-        slot.provider,
-        slot.model,
-    );
-}
 
 /**
  * PRE-call token estimate for the tpm reservoir. Serializes the wire prompt the
@@ -116,8 +59,7 @@ function optionsNamespace(
  */
 function estimatePromptTokens(prompt: unknown): number {
     if (prompt == null) return 0;
-    const text =
-        typeof prompt === 'string' ? prompt : safeSerialize(prompt);
+    const text = typeof prompt === 'string' ? prompt : safeSerialize(prompt);
     return estimateTextTokens(text);
 }
 
@@ -184,12 +126,10 @@ function safeSerialize(value: unknown): string {
  * reservoir leaves the pre-call estimate standing as the net debit.
  */
 function extractUsageTotal(result: unknown): number | undefined {
-    const usage = (result as { usage?: Record<string, unknown> } | null)
-        ?.usage;
+    const usage = (result as { usage?: Record<string, unknown> } | null)?.usage;
     if (!usage) return undefined;
     if (typeof usage.totalTokens === 'number') return usage.totalTokens;
-    const input =
-        typeof usage.inputTokens === 'number' ? usage.inputTokens : 0;
+    const input = typeof usage.inputTokens === 'number' ? usage.inputTokens : 0;
     const output =
         typeof usage.outputTokens === 'number' ? usage.outputTokens : 0;
     const sum = input + output;
@@ -324,6 +264,12 @@ export function wrapByokModel(
                             // this catch — no re-classification.
                             const cooldownSlot = opts.byokConfig;
                             const cooldownMs = cooldownSlot?.cooldownMs;
+                            // A per-minute 429 says how long to wait (Google:
+                            // "Please retry in 17s", no header). The AI SDK's
+                            // retry waits a \`retry-after-ms\` header when it
+                            // has one, so the agent loop's next attempt lands
+                            // after the window, not 2 s into it (#2130).
+                            withProviderRetryDelay(err, classified.category);
                             if (
                                 classified.category ===
                                     LlmErrorCategory.RATE_LIMIT &&
@@ -464,4 +410,36 @@ export function wrapByokModel(
             },
         },
     });
+}
+
+/**
+ * Sets `retry-after-ms` on a rate-limited APICallError that came without a
+ * retry header, from the delay the provider wrote in its body. The AI SDK
+ * reads that header (`getRetryDelayInMs`) and waits it, under a minute, for
+ * its next attempt. A header the provider sent is left as it is.
+ */
+/** The longest retry header the AI SDK honors: `getRetryDelayInMs` takes
+ *  it only under 60 s and otherwise retries on its own 2 s backoff, inside
+ *  the window a "retry in 60s" names. */
+const SDK_RETRY_HEADER_MAX_MS = 59_999;
+
+function withProviderRetryDelay(
+    err: unknown,
+    category: LlmErrorCategory,
+): void {
+    if ((err as { name?: unknown })?.name !== 'AI_APICallError') return;
+    const call = err as { responseHeaders?: Record<string, string> };
+    const headers = call.responseHeaders ?? {};
+    if (headers['retry-after-ms'] || headers['retry-after']) return;
+    const ms = providerRetryDelayMs(err, category);
+    // A window open now (0) keeps the SDK's own short backoff.
+    if (!ms) return;
+    try {
+        call.responseHeaders = {
+            ...headers,
+            'retry-after-ms': String(Math.min(ms, SDK_RETRY_HEADER_MAX_MS)),
+        };
+    } catch {
+        // A frozen error keeps the SDK's own backoff.
+    }
 }

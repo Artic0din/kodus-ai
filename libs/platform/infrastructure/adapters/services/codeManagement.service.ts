@@ -654,6 +654,50 @@ export class CodeManagementService implements ICodeManagementService {
         return codeManagementService.getPullRequestAuthors(params);
     }
 
+    async canFindRecentPullRequestAuthors(
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): Promise<boolean> {
+        const type = await this.getTypeIntegration(organizationAndTeamData);
+
+        if (!type) {
+            return false;
+        }
+
+        return (
+            typeof this.platformIntegrationFactory.getCodeManagementService(
+                type,
+            ).findRecentPullRequestAuthors === 'function'
+        );
+    }
+
+    /** `null` when the connected provider cannot answer this. */
+    async findRecentPullRequestAuthors(
+        params: {
+            organizationAndTeamData: OrganizationAndTeamData;
+            authorIds: string[];
+        },
+        type?: PlatformType,
+    ): Promise<PullRequestAuthor[] | null> {
+        if (!type) {
+            type = await this.getTypeIntegration(
+                extractOrganizationAndTeamData(params),
+            );
+        }
+
+        if (!type) {
+            return null;
+        }
+
+        const codeManagementService =
+            this.platformIntegrationFactory.getCodeManagementService(type);
+
+        if (!codeManagementService.findRecentPullRequestAuthors) {
+            return null;
+        }
+
+        return codeManagementService.findRecentPullRequestAuthors(params);
+    }
+
     async getOrganizations(
         params: {
             organizationAndTeamData: OrganizationAndTeamData;
@@ -1501,6 +1545,50 @@ export class CodeManagementService implements ICodeManagementService {
             this.platformIntegrationFactory.getCodeManagementService(type);
 
         return codeManagementService.getPullRequestReviewThreads(params);
+    }
+
+    async getAnsweredReviewThreadRootIds(
+        params: {
+            organizationAndTeamData: OrganizationAndTeamData;
+            repository: Partial<Repository>;
+            prNumber: number;
+        },
+        type?: PlatformType,
+    ): Promise<Set<string> | null> {
+        try {
+            if (!type) {
+                type = await this.getTypeIntegration(
+                    extractOrganizationAndTeamData(params),
+                );
+            }
+            if (!type) return null;
+
+            const codeManagementService =
+                this.platformIntegrationFactory.getCodeManagementService(type);
+
+            if (!codeManagementService.getAnsweredReviewThreadRootIds) {
+                return null;
+            }
+
+            return await codeManagementService.getAnsweredReviewThreadRootIds(
+                params,
+            );
+        } catch (error) {
+            this.logger.warn({
+                message: `Could not read answered review threads for PR#${params.prNumber}`,
+                context: CodeManagementService.name,
+                error,
+                metadata: {
+                    organizationId:
+                        params.organizationAndTeamData?.organizationId,
+                    teamId: params.organizationAndTeamData?.teamId,
+                    repositoryId: params.repository?.id,
+                    prNumber: params.prNumber,
+                    platformType: type,
+                },
+            });
+            return null;
+        }
     }
 
     async getPullRequestsWithChangesRequested(

@@ -3,6 +3,7 @@ import { LLM } from '@libs/llm/llm';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 import { CodeAreaRiskMapService } from '@libs/platformData/infrastructure/adapters/services/code-area-risk-map.service';
+import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
 import { frozenContext } from '../../../../test/fixtures/frozen-pipeline-context';
 import { DecidePrApprovalStage } from './decide-pr-approval.stage';
 
@@ -79,9 +80,29 @@ beforeEach(() => {
     ]);
 });
 
-it.each([true, false])(
-    'consumes shared risk=%s without another risk model call',
-    async (riskIdentified) => {
+it.each([
+    {
+        riskIdentified: true,
+        liveBase: 'base',
+        kind: 'hold',
+        reason: 'Risk was identified in this PR.',
+    },
+    { riskIdentified: false, liveBase: 'base', kind: 'approve' },
+    {
+        riskIdentified: false,
+        liveBase: 'base-2',
+        kind: 'hold',
+        reason: 'Risk assessment is unavailable for the current PR base.',
+    },
+])(
+    'decides $kind for risk=$riskIdentified and base=$liveBase without another model call',
+    async ({ riskIdentified, liveBase, kind, reason }) => {
+        codeManagement.getPullRequest.mockResolvedValueOnce({
+            labels: ['ready'],
+            head: { sha: 'head-1' },
+            base: { sha: liveBase },
+            user: { login: 'alice' },
+        });
         const ctx = {
             ...context({ riskAssessmentActive: true }),
             riskAssessment: {
@@ -100,9 +121,10 @@ it.each([true, false])(
             },
         };
         const result = await stage.execute(ctx);
-        expect(result.approvalDecision.kind).toBe(
-            riskIdentified ? 'hold' : 'approve',
-        );
+        expect(result.approvalDecision).toMatchObject({
+            kind,
+            ...(reason && { reason }),
+        });
         expect(LLM.run).not.toHaveBeenCalled();
         expect(areaMaps.read).not.toHaveBeenCalled();
     },
@@ -148,7 +170,7 @@ it('names a failed shared assessment in the hold and does not record it twice', 
     });
     expect(result.approvalDecision).toMatchObject({
         kind: 'hold',
-        reason: 'Risk assessment is unavailable for the current PR head.',
+        reason: 'Risk assessment is unavailable: Kody could not assess risk for this PR.',
     });
     expect(result.errors).toEqual([sharedRiskFailure]);
 });
@@ -172,6 +194,66 @@ it('does not count a failed shared assessment as an unclean review for named pol
         expect.objectContaining({ reviewClean: true }),
     );
     expect(result.approvalReviewSummary.complete).toBe(true);
+});
+
+it('records the exact posted comment IDs and missing delivery evidence for named approval', async () => {
+    const decision = { kind: 'hold', reason: 'The review is not clean.' };
+    const evaluate = jest.fn().mockResolvedValue({ decision, eligibility: {} });
+    const policyStage = new DecidePrApprovalStage(
+        codeManagement as unknown as CodeManagementService,
+        areaMaps as unknown as CodeAreaRiskMapService,
+        conditionalApprovalAccess as any,
+        { evaluate } as any,
+    );
+    const result = await policyStage.execute({
+        ...context({ approvalPolicies: [] }),
+        lineComments: [
+            {
+                comment: {
+                    path: 'src/auth/login.ts',
+                    body: 'Replaced finding',
+                },
+                deliveryStatus: DeliveryStatus.REPLACED,
+            },
+            {
+                comment: {
+                    path: 'src/auth/login.ts',
+                    body: 'Fallback finding',
+                },
+                deliveryStatus: DeliveryStatus.SENT,
+                codeReviewFeedbackData: {
+                    commentId: 42,
+                    pullRequestReviewId: 1,
+                    suggestionId: 'posted',
+                },
+            },
+            {
+                comment: { path: 'src/auth/login.ts', body: 'Another finding' },
+                deliveryStatus: DeliveryStatus.FAILED,
+                codeReviewFeedbackData: {
+                    commentId: 71,
+                    pullRequestReviewId: 1,
+                    suggestionId: 'failed',
+                },
+            },
+            {
+                comment: {
+                    path: 'src/auth/login.ts',
+                    body: 'Untracked finding',
+                },
+                deliveryStatus: DeliveryStatus.SENT,
+            },
+        ],
+    });
+    expect(result.approvalReviewSummary).toMatchObject({
+        complete: true,
+        lineFindings: 4,
+        lineCommentIds: [null, '42', null, null],
+    });
+    expect(evaluate).toHaveBeenCalledWith(
+        expect.objectContaining({ reviewClean: false }),
+    );
+    expect(result.approvalDecision).toEqual(decision);
 });
 
 it('holds a saved conditional policy when beta or paid access is unavailable', async () => {
@@ -205,11 +287,11 @@ it('preserves unknown risk and hold while recording an assessment failure as par
     );
 });
 
-it.each(['medium', 'high'])(
-    'treats a valid %s judgment as a successful assessment that holds approval',
-    async (level) => {
+it.each([[['kodus-security']], [['kodus-data', 'kodus-ci-build']]])(
+    'treats matched rules %j as a successful assessment that holds approval',
+    async (matchedRules) => {
         (LLM.run as jest.Mock).mockResolvedValueOnce({
-            level,
+            matchedRules,
             reason: 'A person should review this change.',
         });
         const result = await stage.execute(
@@ -269,7 +351,7 @@ it('skips risk assessment for an author outside the approval scope', async () =>
 
 it('judges an in-scope PR with the review model and records the map version', async () => {
     (LLM.run as jest.Mock).mockResolvedValue({
-        level: 'low',
+        matchedRules: [],
         reason: 'Limited change with focused tests.',
     });
     areaMaps.read.mockResolvedValue({
@@ -294,7 +376,7 @@ it('judges an in-scope PR with the review model and records the map version', as
 
 it('passes positive evidence and coverage from an unfinished history scan', async () => {
     (LLM.run as jest.Mock).mockResolvedValue({
-        level: 'medium',
+        matchedRules: ['kodus-shared-contract'],
         reason: 'The change needs human review.',
     });
     areaMaps.read.mockResolvedValue({
@@ -322,7 +404,7 @@ it('passes positive evidence and coverage from an unfinished history scan', asyn
 
 it('passes capped historical coverage into the risk judgment', async () => {
     (LLM.run as jest.Mock).mockResolvedValue({
-        level: 'low',
+        matchedRules: [],
         reason: 'Small isolated change.',
     });
     areaMaps.read.mockResolvedValue({
@@ -343,6 +425,44 @@ it('passes capped historical coverage into the risk judgment', async () => {
     const request = (LLM.run as jest.Mock).mock.calls[0][0];
     expect(JSON.parse(request.user)).toMatchObject({
         historyCoverage: { scannedPrs: 100, scanComplete: true, sampled: true },
+    });
+});
+
+it('judges the legacy approval path against the rules the team configured', async () => {
+    (LLM.run as jest.Mock).mockResolvedValue({
+        matchedRules: [],
+        reason: 'Small isolated change.',
+    });
+    await stage.execute(
+        context({
+            approvalRiskActive: true,
+            riskCriteria: [
+                { id: 'kodus-security', enabled: false },
+                {
+                    id: 'tenant',
+                    name: 'Tenant isolation',
+                    enabled: true,
+                    instructions: 'Data must not cross tenants.',
+                },
+            ],
+        }),
+    );
+    const ids = JSON.parse(
+        (LLM.run as jest.Mock).mock.calls[0][0].user,
+    ).riskRules.map((rule: { id: string }) => rule.id);
+    expect(ids).not.toContain('kodus-security');
+    expect(ids).toContain('tenant');
+});
+
+it('records that risk alone held a PR, so the cron can lift it after a low reassessment', async () => {
+    (LLM.run as jest.Mock).mockResolvedValue({
+        matchedRules: ['kodus-security'],
+        reason: 'A person should review this change.',
+    });
+    const result = await stage.execute(context({ approvalRiskActive: true }));
+    expect(result.approvalDecision).toMatchObject({
+        kind: 'hold',
+        heldBy: 'risk',
     });
 });
 
@@ -396,7 +516,7 @@ it('holds when the complete PR diff cannot be loaded', async () => {
 
 it('saves risk outside label scope so a later label can be checked by the cron', async () => {
     (LLM.run as jest.Mock).mockResolvedValue({
-        level: 'medium',
+        matchedRules: ['kodus-shared-contract'],
         reason: 'The change affects authentication behavior.',
     });
     const result = await stage.execute(

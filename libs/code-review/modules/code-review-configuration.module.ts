@@ -32,10 +32,19 @@ import { TryCustomAgentUseCase } from '../application/use-cases/custom-agents/tr
 import { CustomAgentsEngineModule } from './custom-agents-engine.module';
 import { CodeReviewPipelineModule } from '../pipeline/code-review-pipeline.module';
 import { PreviewPrRiskUseCase } from '../application/use-cases/risk/preview-pr-risk.use-case';
+import { PreviewPrApprovalUseCase } from '../application/use-cases/approval/preview-pr-approval.use-case';
+import { AutomationModule } from '@libs/automation/modules/automation.module';
+import { PlatformDataModule } from '@libs/platformData/platformData.module';
+import { UltraReviewGate } from '@libs/ee/ultra-review/ultra-review-gate';
+import { OrganizationModule } from '@libs/organization/modules/organization.module';
 
 @Module({
     imports: [
+        // The release track, for the Ultra review alpha gate.
+        forwardRef(() => OrganizationModule),
         forwardRef(() => CodeReviewPipelineModule),
+        forwardRef(() => AutomationModule),
+        forwardRef(() => PlatformDataModule),
         CustomAgentRunsModule,
         PermissionsModule,
         forwardRef(() => ParametersModule),
@@ -58,6 +67,7 @@ import { PreviewPrRiskUseCase } from '../application/use-cases/risk/preview-pr-r
     ],
     providers: [
         PreviewPrRiskUseCase,
+        PreviewPrApprovalUseCase,
         DeleteRepositoryCodeReviewParameterUseCase,
         GenerateKodusConfigFileUseCase,
         GetCliRepositorySettingsUseCase,
@@ -68,6 +78,7 @@ import { PreviewPrRiskUseCase } from '../application/use-cases/risk/preview-pr-r
         UpdateCodeReviewParameterRepositoriesUseCase,
         UpdateCliRepositorySettingsUseCase,
         UpdateOrCreateCodeReviewParameterUseCase,
+        UltraReviewGate,
         PreviewPrSummaryUseCase, // Added
         ResolveCustomAgentUseCase,
         TryCustomAgentUseCase,
@@ -75,6 +86,7 @@ import { PreviewPrRiskUseCase } from '../application/use-cases/risk/preview-pr-r
     ],
     exports: [
         PreviewPrRiskUseCase,
+        PreviewPrApprovalUseCase,
         DeleteRepositoryCodeReviewParameterUseCase,
         GenerateKodusConfigFileUseCase,
         GetCliRepositorySettingsUseCase,

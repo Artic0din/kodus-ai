@@ -1,5 +1,6 @@
 import type { NamedApprovalPolicy } from '@libs/core/infrastructure/config/types/general/approval-policies';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
+import { prRiskDescriptionKey } from '../risk/risk-configuration';
 import {
     approvalPoliciesFromConfig,
     evaluateApprovalPolicies,
@@ -16,12 +17,15 @@ const file = (filename: string) => ({
     deletions: 0,
     patch: '+change',
 });
+const assessedDescription = { title: 'Update docs', body: 'Fix examples' };
 const run = (over: Partial<ApprovalPolicyInput> = {}) =>
     evaluateApprovalPolicies({
         approvalActive: true,
         reviewClean: true,
         riskEnabled: false,
         currentHeadSha: 'head',
+        currentBaseSha: 'base',
+        currentDescription: assessedDescription,
         policies: [policy('Docs', { includedFiles: ['docs/**'] })],
         files: [file('docs/readme.md')],
         ...over,
@@ -37,6 +41,7 @@ const risk = (riskIdentified: boolean) => ({
         baseSha: 'base',
         headSha: 'head',
         assessmentKey: 'key',
+        descriptionKey: prRiskDescriptionKey(assessedDescription),
     },
 });
 
@@ -205,6 +210,22 @@ it.each([
     expect(judgeEligibility).not.toHaveBeenCalled();
 });
 
+it.each([{ title: 'Edited title' }, { body: 'Edited body' }])(
+    'holds approval when only the PR %o changed after assessment',
+    async (edit) => {
+        expect(
+            await run({
+                riskEnabled: true,
+                risk: risk(false),
+                currentDescription: { ...assessedDescription, ...edit },
+            }),
+        ).toMatchObject({
+            kind: 'hold',
+            reason: 'The PR title or description changed after risk assessment.',
+        });
+    },
+);
+
 it('requires current no-risk evidence when assessment is enabled and removes only that veto when disabled', async () => {
     expect((await run({ riskEnabled: true, risk: risk(false) })).kind).toBe(
         'approve',
@@ -288,9 +309,9 @@ it('publishes a reason per enabled non-matching policy without exposing instruct
         labels: [],
         judgeEligibility: async () => ({ status: 'ineligible' }),
     });
-    expect(result.reason).toContain('Labels: Required labels did not match.');
+    expect(result.reason).toContain('`Labels`: Required labels did not match.');
     expect(result.reason).toContain(
-        'Instruction: The eligibility instruction did not match.',
+        '`Instruction`: The eligibility instruction did not match.',
     );
     expect(result.reason).not.toContain('private-label');
     expect(result.reason).not.toContain('private strategy');

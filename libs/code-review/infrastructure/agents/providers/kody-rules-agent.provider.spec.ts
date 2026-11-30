@@ -472,6 +472,94 @@ describe('KodyRulesAgentProvider.execute — sharded end-to-end (#1449)', () => 
         ...over,
     });
 
+    it('surfaces a partial review when a rule needs repository evidence and the sandbox is unavailable', async () => {
+        const { provider } = makeProvider([
+            {
+                violations: [
+                    {
+                        ruleId: 1,
+                        suggestionContent:
+                            'Missing implementation in another file',
+                        needsRepositoryEvidence: true,
+                        relevantLinesStart: 10,
+                        relevantLinesEnd: 10,
+                    },
+                ],
+            },
+        ]);
+        const out = await provider.execute(
+            input({
+                kodyRules: [
+                    {
+                        uuid: 'cross-file',
+                        title: 'Implementation',
+                        rule: 'Verify the implementation',
+                        scope: KodyRulesScope.FILE,
+                        status: 'active',
+                        severity: 'high',
+                    },
+                ],
+            }) as any,
+        );
+        expect(out.suggestions).toHaveLength(0);
+        expect(out.warnings).toContainEqual(
+            expect.objectContaining({ kind: 'KODY_RULES_PARTIAL' }),
+        );
+    });
+
+    it('reports a candidate skipped after the evidence budget separately from failed checks', async () => {
+        const { provider, judge } = makeProvider([]);
+        const candidate = {
+            ruleId: 1,
+            suggestionContent: 'Missing issue in title',
+        };
+        const clock = jest.spyOn(Date, 'now');
+        let now = Date.now();
+        clock.mockImplementation(() => now);
+        try {
+            let active = 0;
+            let peak = 0;
+            judge
+                .mockResolvedValueOnce({
+                    violations: Array(15).fill(candidate),
+                })
+                .mockImplementation(async () => {
+                    peak = Math.max(peak, ++active);
+                    await new Promise((resolve) => setImmediate(resolve));
+                    now += 180_001;
+                    active--;
+                    return { verdict: 'satisfied' };
+                });
+            const out = await provider.execute(
+                input({
+                    kodyRules: [
+                        {
+                            uuid: 'title-rule',
+                            title: 'Issue in title',
+                            rule: 'Include the issue in the PR title',
+                            scope: KodyRulesScope.PULL_REQUEST,
+                            status: 'active',
+                            severity: 'high',
+                        },
+                    ],
+                }) as any,
+            );
+            expect(peak).toBe(4);
+            expect(judge).toHaveBeenCalledTimes(5);
+            expect(out.suggestions).toHaveLength(0);
+            expect(
+                out.warnings?.filter((w) => w.kind === 'KODY_RULES_PARTIAL'),
+            ).toEqual([
+                expect.objectContaining({
+                    reason: 'evidence_deadline',
+                    detail: expect.stringContaining('11 Kody Rules candidate'),
+                }),
+            ]);
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
     it('semantic path: judge violations become tagged CodeSuggestions', async () => {
         const { provider } = makeProvider([
             {
@@ -1008,6 +1096,72 @@ describe('KodyRulesAgentProvider.execute — sharded end-to-end (#1449)', () => 
         });
     });
 
+    // Every shard calls the same model: once the provider refuses it for a
+    // reason no retry fixes, the rest are skipped, and the refusal is logged
+    // where the review's ids are (Nov 2026: 14k such shard calls in a day).
+    it('stops calling a provider that refused the review and logs it with the PR', async () => {
+        const { provider } = makeProvider([]);
+        const warnSpy = jest
+            .spyOn((provider as any).shardLogger, 'warn')
+            .mockImplementation(() => undefined);
+        const { APICallError } = jest.requireActual('ai');
+        mockRunStructuredReviewCall.mockReset();
+        mockRunStructuredReviewCall.mockRejectedValue(
+            new APICallError({
+                message: 'Incorrect API key provided',
+                url: 'https://provider.example/v1/chat',
+                requestBodyValues: {},
+                statusCode: 401,
+                responseBody: '{"error":{"message":"Incorrect API key provided"}}',
+                isRetryable: false,
+            }),
+        );
+        const rule = {
+            uuid: 'no-any',
+            title: 'no any',
+            rule: 'do not use any',
+            status: 'active',
+            severity: 'high',
+            path: '**/*.ts',
+        };
+
+        await expect(
+            provider.execute(
+                input({
+                    prNumber: 4242,
+                    changedFiles: Array.from({ length: 12 }, (_, n) => ({
+                        filename: `src/f${n}.ts`,
+                        patch: `11 +const v${n}: any = 1`,
+                    })),
+                    kodyRules: [rule],
+                }) as any,
+            ),
+        ).rejects.toHaveProperty(
+            'message',
+            'Kody Rules could not be evaluated: all 12 rule check(s) failed to run. Your Kody Rules were not applied to this PR.',
+        );
+
+        // The four shards already in flight (concurrency 4) fail; the other
+        // eight are skipped instead of called.
+        expect(mockRunStructuredReviewCall).toHaveBeenCalledTimes(4);
+        const refusals = warnSpy.mock.calls.filter(
+            (c) =>
+                (c[0] as any)?.message ===
+                '[kody-rules] the model provider refused PR#4242 (AUTH_INVALID); the remaining shards were skipped instead of called',
+        );
+        expect(refusals).toHaveLength(1);
+        expect((refusals[0][0] as any).metadata).toEqual({
+            organizationAndTeamData: {
+                organizationId: '11111111-1111-1111-1111-111111111111',
+                teamId: '22222222-2222-2222-2222-222222222222',
+            },
+            prNumber: 4242,
+            category: 'AUTH_INVALID',
+            shardsRun: 12,
+            shardsErrored: 12,
+        });
+    });
+
     // The healthy path must stay quiet: no partial-degrade warn when every
     // shard succeeds (guards against a noisy false alert on green reviews).
     it('does NOT warn about partial failure when all shards succeed', async () => {
@@ -1437,6 +1591,54 @@ describe('KodyRulesAgentProvider — LLM.run request assembly (runJudge)', () =>
         await invoke(runJudge);
         const call = mockRunStructuredReviewCall.mock.calls[0][0];
         expect(call.byokConfig).toBeUndefined();
+    });
+
+    it('declares the shard head as a shared prompt-cache prefix', async () => {
+        const runJudge = await captureRunJudge('anthropic');
+        mockRunStructuredReviewCall.mockResolvedValueOnce({ violations: [] });
+        await invoke(runJudge, { user: 'HEAD\nTAIL', cachePrefix: 'HEAD\n' });
+        const call = mockRunStructuredReviewCall.mock.calls[0][0];
+        expect(call.promptCache).toEqual({ userPrefix: 'HEAD\n' });
+    });
+
+    it('declares nothing for a shard that shares no head', async () => {
+        const runJudge = await captureRunJudge('anthropic');
+        mockRunStructuredReviewCall.mockResolvedValueOnce({ violations: [] });
+        await invoke(runJudge);
+        const call = mockRunStructuredReviewCall.mock.calls[0][0];
+        expect(call.promptCache).toBeUndefined();
+    });
+
+    it('logs how the shards were grouped for the prompt cache, with the org and PR', async () => {
+        const provider = makeBoundaryProvider();
+        const log = jest.spyOn((provider as any).shardLogger, 'log');
+        const promptCacheStats = {
+            fileShards: 5,
+            groups: 2,
+            sharedGroups: 1,
+            siblings: 3,
+            siblingsAfterLeader: 2,
+            siblingsEarly: 1,
+        };
+        mockJudge.mockImplementationOnce(async () => ({
+            violations: [],
+            shardsRun: 5,
+            shardsErrored: 0,
+            promptCacheStats,
+        }));
+        await provider.execute(boundaryInput() as any);
+        const entry = log.mock.calls
+            .map((c: any[]) => c[0])
+            .find((e: any) => /prompt cache/.test(e.message));
+        expect(entry).toBeDefined();
+        expect(entry.metadata).toMatchObject({
+            organizationAndTeamData: {
+                organizationId: 'org-xyz',
+                teamId: 'team-1',
+            },
+            prNumber: 42,
+            ...promptCacheStats,
+        });
     });
 
     it('threads the resolved BYOK slot into the call unchanged', async () => {
@@ -2347,6 +2549,25 @@ describe('KodyRulesAgentProvider — probing the lookup before trusting it (#182
         const out = await provider.execute(
             input({
                 repoLookup: lookup,
+                // The hunk must define a symbol: one that defines none asks
+                // the repository nothing, so the flip would never be reached.
+                changedFiles: [
+                    {
+                        filename: 'src/a.ts',
+                        status: 'modified',
+                        patch: [
+                            '@@ -1,2 +1,4 @@',
+                            ' line one',
+                            ' line two',
+                            "+import { formatDate } from '../shared/date';",
+                            '+export function renderInvoice(order) {}',
+                        ].join('\n'),
+                        patchWithLinesStr: [
+                            "3 +import { formatDate } from '../shared/date';",
+                            '4 +export function renderInvoice(order) {}',
+                        ].join('\n'),
+                    },
+                ],
                 kodyRules: [
                     RULE,
                     {

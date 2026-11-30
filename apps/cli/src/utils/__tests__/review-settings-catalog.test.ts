@@ -80,6 +80,16 @@ describe('review settings catalog', () => {
         ).toThrow(/2000/);
     });
 
+    it.each([
+        'reviewMode',
+        'riskReviewRouting.noRisk',
+        'riskReviewRouting.riskFound',
+    ])('accepts Ultra for %s', (key) => {
+        expect(
+            parseReviewSettingValue(resolveReviewSetting(key), 'ultra'),
+        ).toBe('ultra');
+    });
+
     it('takes a list as comma-separated text or a JSON array', () => {
         const list = resolveReviewSetting('baseBranches');
         expect(parseReviewSettingValue(list, 'main, develop')).toEqual([
@@ -113,5 +123,27 @@ describe('review settings catalog', () => {
         expect(buildConfigDelta('runOnDraft', false)).toEqual({
             runOnDraft: false,
         });
+    });
+
+    it('accepts risk and approval lists without requiring linked repository fields', () => {
+        for (const key of ['riskCriteria', 'approvalPolicies']) {
+            const setting = resolveReviewSetting(key);
+            expect(parseReviewSettingValue(setting, '[]')).toEqual([]);
+            expect(
+                parseReviewSettingValue(setting, '[{"id":"example"}]'),
+            ).toEqual([{ id: 'example' }]);
+            expect(() => parseReviewSettingValue(setting, '{}')).toThrow(
+                /array of objects/,
+            );
+            expect(() => parseReviewSettingValue(setting, '[[]]')).toThrow(
+                /array of objects/,
+            );
+        }
+
+        const route = resolveReviewSetting('riskReviewRouting.riskFound');
+        expect(parseReviewSettingValue(route, 'heavy')).toBe('heavy');
+        expect(() => parseReviewSettingValue(route, 'light')).toThrow(
+            /balanced, heavy/,
+        );
     });
 });

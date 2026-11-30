@@ -26,6 +26,17 @@ export const STALE_SCAN_AFTER: StaleScanWindows = {
     queuedMs: 24 * 60 * 60 * 1000,
 };
 
+export function matchesScanRepository(
+    candidate: ScanRepositoryKey,
+    repository: ScanRepositoryKey,
+): boolean {
+    return (
+        candidate.id === repository.id &&
+        candidate.platform === repository.platform &&
+        candidate.host === repository.host
+    );
+}
+
 @Injectable()
 export class GetSecurityScansUseCase {
     constructor(
@@ -36,7 +47,7 @@ export class GetSecurityScansUseCase {
     ) {}
 
     /** Legacy permission ids identify no instance: ambiguous ids fail closed. */
-    private async repositoryScope(
+    async repositoryScope(
         organizationId: string,
         ids: string[] | undefined,
     ): Promise<ScanRepositoryKey[] | undefined> {
@@ -96,12 +107,7 @@ export class GetSecurityScansUseCase {
             !scan ||
             scan.organizationId !== organizationId ||
             (scope &&
-                !scope.some(
-                    (r) =>
-                        r.id === scan.repository.id &&
-                        r.platform === scan.repository.platform &&
-                        r.host === scan.repository.host,
-                ))
+                !scope.some((r) => matchesScanRepository(r, scan.repository)))
         ) {
             throw new NotFoundException('Security scan not found.');
         }

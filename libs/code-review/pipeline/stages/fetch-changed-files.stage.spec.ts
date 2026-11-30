@@ -6,6 +6,7 @@ import { AutomationStatus } from '@libs/automation/domain/automation/enum/automa
 import { AutomationMessage } from '@libs/automation/domain/automation/enum/automation-status';
 import { PipelineReasons } from '@libs/core/infrastructure/pipeline/constants/pipeline-reasons.const';
 import { StageMessageHelper } from '@libs/core/infrastructure/pipeline/utils/stage-message.helper';
+import { KodyRulesScope } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
 
 describe('FetchChangedFilesStage', () => {
     let stage: FetchChangedFilesStage;
@@ -156,10 +157,39 @@ describe('FetchChangedFilesStage', () => {
         );
     });
 
-    it('reuses preliminaryFiles from the context instead of fetching', async () => {
-        const files = [
-            { filename: 'src/a.ts', status: 'modified', patch: '' },
+    it('supplies previous-round filenames for PR rules without loading their patches into the review', async () => {
+        context.lastExecution = { lastAnalyzedCommit: 'sha-prev' };
+        context.codeReviewConfig.kodyRules = [
+            { scope: KodyRulesScope.PULL_REQUEST },
         ];
+        const recent = {
+            filename: 'web/page.ts',
+            status: 'modified',
+            patch: '',
+        };
+        mockPullRequestManagerService.getChangedFilesMetadata
+            .mockResolvedValueOnce([recent])
+            .mockResolvedValueOnce([{ filename: 'api/controller.ts' }, recent]);
+        mockPullRequestManagerService.enrichFilesWithContent.mockResolvedValue([
+            recent,
+        ]);
+
+        const result = await stage.execute(context);
+
+        expect(result.prFilePaths).toEqual([
+            'api/controller.ts',
+            'web/page.ts',
+        ]);
+        expect(result.changedFiles.map(({ filename }) => filename)).toEqual([
+            'web/page.ts',
+        ]);
+        expect(
+            mockPullRequestManagerService.enrichFilesWithContent,
+        ).toHaveBeenCalledTimes(1);
+    });
+
+    it('reuses preliminaryFiles from the context instead of fetching', async () => {
+        const files = [{ filename: 'src/a.ts', status: 'modified', patch: '' }];
         context.preliminaryFiles = files as any;
         mockPullRequestManagerService.enrichFilesWithContent.mockResolvedValue(
             files,
@@ -186,9 +216,21 @@ describe('FetchChangedFilesStage', () => {
 
     it('computes the PR stats from the files it will review', async () => {
         const files = [
-            { filename: 'a.ts', status: 'modified', additions: 10, deletions: 3, patch: '' },
+            {
+                filename: 'a.ts',
+                status: 'modified',
+                additions: 10,
+                deletions: 3,
+                patch: '',
+            },
             { filename: 'b.ts', status: 'added', additions: 50, patch: '' },
-            { filename: 'c.ts', status: 'modified', additions: 5, deletions: 20, patch: '' },
+            {
+                filename: 'c.ts',
+                status: 'modified',
+                additions: 5,
+                deletions: 20,
+                patch: '',
+            },
         ];
         mockPullRequestManagerService.getChangedFilesMetadata.mockResolvedValue(
             files,
@@ -225,6 +267,78 @@ describe('FetchChangedFilesStage', () => {
 
         expect(result.statusInfo).toBeUndefined();
         expect(result.changedFiles).toHaveLength(2000);
+    });
+
+    describe('a PR far above the ceiling (2026-11-23: 8,319 files held the event loop 22s)', () => {
+        const bigPr = (count: number) =>
+            Array.from({ length: count }, (_, i) => ({
+                filename:
+                    i % 3 === 0 ? `assets/img${i}.png` : `src/mod${i}/f${i}.ts`,
+                status: i % 7 === 0 ? 'removed' : 'modified',
+                additions: 1,
+                patch: '',
+            }));
+
+        it('lets other work run while it matches ignorePaths', async () => {
+            context.codeReviewConfig.ignorePaths = ['**/*.png'];
+            mockPullRequestManagerService.getChangedFilesMetadata.mockResolvedValue(
+                bigPr(8319),
+            );
+            let otherWorkRan = false;
+            setImmediate(() => {
+                otherWorkRan = true;
+            });
+            // Without a yield the whole split runs in microtasks, before
+            // any setImmediate callback.
+            let ranBeforeSkip = false;
+            const warn = jest
+                .spyOn((stage as any).logger, 'warn')
+                .mockImplementation(() => {
+                    ranBeforeSkip = otherWorkRan;
+                });
+
+            const result = await stage.execute(context);
+
+            expect(result.statusInfo.status).toBe(AutomationStatus.SKIPPED);
+            expect(result.statusInfo.message).toContain('Limit: 2000');
+            expect(ranBeforeSkip).toBe(true);
+            warn.mockRestore();
+        });
+
+        it('yields once every 500 files', async () => {
+            const spy = jest.spyOn(global, 'setImmediate');
+            try {
+                await (stage as any).splitIgnoredFiles(bigPr(1500), [
+                    '**/*.png',
+                ]);
+                // At files 500 and 1,000.
+                expect(spy).toHaveBeenCalledTimes(2);
+            } finally {
+                spy.mockRestore();
+            }
+        });
+
+        it('splits reviewed and ignored files as before, in order', async () => {
+            context.codeReviewConfig.ignorePaths = ['**/*.png'];
+            const files = bigPr(1500);
+            mockPullRequestManagerService.getChangedFilesMetadata.mockResolvedValue(
+                files,
+            );
+            mockPullRequestManagerService.enrichFilesWithContent.mockImplementation(
+                async (_o, _r, _p, kept) => kept,
+            );
+
+            const result = await stage.execute(context);
+
+            const isIgnored = (f: { filename: string; status: string }) =>
+                f.status === 'removed' || f.filename.endsWith('.png');
+            expect(result.changedFiles.map((f) => f.filename)).toEqual(
+                files.filter((f) => !isIgnored(f)).map((f) => f.filename),
+            );
+            expect(result.ignoredFiles).toEqual(
+                files.filter(isIgnored).map((f) => f.filename),
+            );
+        });
     });
 
     it('keeps files with no patch or a patch it cannot number, instead of failing the stage', async () => {
@@ -290,6 +404,34 @@ describe('FetchChangedFilesStage', () => {
                     detail: '1 file diff(s) cut at 50000 lines, the rest was not reviewed: data/big.sql',
                 }),
             ]);
+        });
+
+        it('neither notes nor records a cut for a patch right at the limit that ends in a newline', async () => {
+            const atLimit = `${[
+                '@@ -0,0 +1,49999 @@',
+                ...Array.from({ length: 49999 }, (_, i) => `+row ${i}`),
+            ].join('\n')}\n`;
+            const files = [
+                {
+                    filename: 'data/at-limit.sql',
+                    status: 'added',
+                    patch: atLimit,
+                },
+                smallFile,
+            ];
+            mockPullRequestManagerService.getChangedFilesMetadata.mockResolvedValue(
+                files,
+            );
+            mockPullRequestManagerService.enrichFilesWithContent.mockResolvedValue(
+                files,
+            );
+
+            const result = await stage.execute(context);
+
+            expect(result.changedFiles[0].patchWithLinesStr).not.toContain(
+                'diff truncated',
+            );
+            expect(result.reviewWarnings ?? []).toEqual([]);
         });
 
         it('records the cut of an ignored file a custom agent names', async () => {

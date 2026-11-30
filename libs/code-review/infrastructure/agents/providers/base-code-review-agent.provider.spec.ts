@@ -48,6 +48,8 @@ import { runAgentLoopViaCore } from '@libs/code-review/infrastructure/agents/cor
 import { runAgentWithTrace } from '@libs/code-review/infrastructure/agents/collaborators/review-observability';
 import { runChunkedReview } from '@libs/code-review/infrastructure/agents/collaborators/batch-runner';
 import { getClassification } from '@libs/llm/error-classifier';
+import { AgentContextWindowTooSmallError } from '@libs/llm/errors';
+import { estimateTextTokens } from '@libs/llm/token-estimate';
 import type {
     ReviewAgentInput,
     AgentProgressEvent,
@@ -539,6 +541,38 @@ describe('request assembly + byokConfig threading', () => {
         expect(loopParams.contextWindowTokens).toBe(200_000);
     });
 
+    // QA of #2681: a 1M primary with a 24k GLM fallback logged
+    // `context window: 1000000` and planned the review and its verify at 1M.
+    it("sizes the review and its verify to a smaller fallback's window", async () => {
+        resolveModelMock.mockResolvedValue(
+            makeModel({
+                main: { maxInputTokens: 1_000_000 },
+                byokConfig: {
+                    provider: 'openai',
+                    model: 'gpt-4o',
+                    maxInputTokens: 1_000_000,
+                    fallback: {
+                        provider: 'openai_compatible',
+                        model: 'glm-x',
+                        maxInputTokens: 24_000,
+                    },
+                },
+            }),
+        );
+        const agent = newAgent();
+        const log = jest.spyOn((agent as any).agentLogger, 'log');
+        await agent.execute(makeInput());
+        const [loopParams] = runLoopMock.mock.calls[0];
+        expect(loopParams.contextWindowTokens).toBe(24_000);
+        const entry = log.mock.calls
+            .map(([e]: any[]) => e)
+            .find((e: any) => /context window:/.test(e.message));
+        expect(entry.metadata).toMatchObject({
+            contextWindowTokens: 24_000,
+            contextWindowSource: 'fallback',
+        });
+    });
+
     it('sizes the context window by the bare model id, not the provider-prefixed label', async () => {
         // `openai:gpt-6.1-sol` misses the mirror's exact and normalized keys
         // and resolves by substring to `bedrock_mantle/openai.gpt-6.1-sol`
@@ -842,10 +876,72 @@ describe('losses the run records (#2066)', () => {
         expect(dropped?.detail).toContain('1 files dropped');
     });
 
+    it('splits a tiered PR whose full diffs exceed the budget (#2205)', async () => {
+        resolveModelMock.mockResolvedValue(
+            makeModel({ main: { maxInputTokens: 200_000 } }),
+        );
+        const changedFiles = Array.from({ length: 10 }, (_, i) => {
+            const diff = '@@ -1,1 +1,1 @@\n' + 'x'.repeat(60_000);
+            return {
+                filename: `src/f${i}.ts`,
+                patch: diff,
+                patchWithLinesStr: diff,
+            } as any;
+        });
+
+        await newAgent().execute(makeInput({ changedFiles }));
+
+        expect(runChunkedMock).toHaveBeenCalled();
+        const [chunkedInput] = runChunkedMock.mock.calls[0];
+        expect([...chunkedInput.fileTiers.values()]).toContain('optional');
+    });
+
     it('records nothing for a PR that fits', async () => {
         const out = await newAgent().execute(makeInput());
 
         expect(out.warnings ?? []).toEqual([]);
+    });
+});
+
+describe('fixed prompt sized from what is sent (#2205)', () => {
+    const sandbox: any = new Proxy({}, { get: () => async () => '' });
+    const smallWindow = (maxInputTokens: number) =>
+        resolveModelMock.mockResolvedValue(
+            makeModel({ main: { maxInputTokens } }),
+        );
+
+    it('runs a one-file PR on a 12K window, whose real fixed prompt is ~2K tokens', async () => {
+        smallWindow(12_288);
+
+        await newAgent().execute(makeInput({ remoteCommands: sandbox }));
+
+        expect(runLoopMock).toHaveBeenCalledTimes(1);
+        const [params] = runLoopMock.mock.calls[0];
+        const sent =
+            estimateTextTokens(params.systemPrompt) +
+            estimateTextTokens(params.userPrompt);
+        expect(sent).toBeLessThan(Math.floor(12_288 * 0.55));
+    });
+
+    it('refuses with the measured size when the callGraph fills the budget', async () => {
+        smallWindow(12_288);
+        const callGraph = Array.from(
+            { length: 3_000 },
+            (_, i) => `f${i}->g${i}`,
+        ).join('\n');
+
+        const run = newAgent().execute(
+            makeInput({ remoteCommands: sandbox, callGraph }),
+        );
+
+        await expect(run).rejects.toBeInstanceOf(
+            AgentContextWindowTooSmallError,
+        );
+        const err = await run.catch((e) => e);
+        expect(err.overheadTokens).toBeGreaterThan(
+            estimateTextTokens(callGraph),
+        );
+        expect(runLoopMock).not.toHaveBeenCalled();
     });
 });
 
@@ -911,6 +1007,125 @@ describe('#2171 incomplete and unverified', () => {
         );
         expect(out.warnings?.map((w) => w.kind)).toContain(
             'VERIFY_UNAVAILABLE',
+        );
+    });
+});
+
+describe('heavy mode lenses on the timeline (#2578)', () => {
+    class LensAgent extends TestReviewAgent {
+        protected runsHeavyLenses(): boolean {
+            return true;
+        }
+    }
+    const generalistFinding = makeHarnessResult().findings.suggestions[0];
+    const lensFinding = {
+        ...generalistFinding,
+        suggestionContent: 'Token logged in plain text',
+        producedBy: 'lens-data-exposure',
+    };
+
+    it('reports the lenses as one specialists entry and counts each agent its own findings', async () => {
+        runLoopMock.mockImplementation(async (params: any) => {
+            params.onHeavyLensesStarted([
+                'lens-data-exposure',
+                'lens-text-that-ships',
+            ]);
+            return makeHarnessResult({
+                findings: {
+                    reasoning: 'r',
+                    suggestions: [generalistFinding, lensFinding],
+                },
+                heavyLensOutcomes: [
+                    {
+                        label: 'lens-data-exposure',
+                        status: 'success',
+                        found: 2,
+                        ms: 900,
+                        steps: 3,
+                        toolCalls: 4,
+                    },
+                    {
+                        label: 'lens-text-that-ships',
+                        status: 'failed',
+                        found: 0,
+                        ms: 300,
+                        steps: 1,
+                        toolCalls: 0,
+                        error: { message: 'Too Many Requests', status: 429 },
+                    },
+                ],
+            });
+        });
+        const events: AgentProgressEvent[] = [];
+
+        await new LensAgent({} as any, {} as any).execute(
+            makeInput({ heavy: true, onAgentProgress: (e) => events.push(e) }),
+        );
+
+        const specialists = events.filter(
+            (e) => e.agentCategory === 'specialists',
+        );
+        expect(specialists.map((e) => e.status)).toEqual([
+            'started',
+            'completed',
+        ]);
+        expect(specialists[0].specialists?.map((s) => s.status)).toEqual([
+            'running',
+            'running',
+        ]);
+        expect(specialists[1].specialists).toEqual([
+            expect.objectContaining({
+                label: 'lens-data-exposure',
+                status: 'success',
+                found: 2,
+                kept: 1,
+            }),
+            expect.objectContaining({
+                label: 'lens-text-that-ships',
+                status: 'failed',
+                kept: 0,
+                error: expect.any(String),
+            }),
+        ]);
+        const generalist = events.find(
+            (e) =>
+                e.agentCategory !== 'specialists' && e.status === 'completed',
+        );
+        expect(generalist?.findings).toBe(1);
+        expect(generalist?.suggestionsPreview).toHaveLength(1);
+    });
+
+    it('reports the lenses as stopped when the generalist fails', async () => {
+        runLoopMock.mockImplementation(async (params: any) => {
+            params.onHeavyLensesStarted(['lens-data-exposure']);
+            throw new Error('generalist down');
+        });
+        const events: AgentProgressEvent[] = [];
+
+        await expect(
+            new LensAgent({} as any, {} as any).execute(
+                makeInput({
+                    heavy: true,
+                    onAgentProgress: (e) => events.push(e),
+                }),
+            ),
+        ).rejects.toThrow('generalist down');
+
+        expect(
+            events.filter((e) => e.agentCategory === 'specialists').pop(),
+        ).toMatchObject({
+            status: 'error',
+            specialistsStoppedByGeneralist: true,
+        });
+    });
+
+    it('sends no specialists entry for a review without lenses', async () => {
+        const events: AgentProgressEvent[] = [];
+        await newAgent().execute(
+            makeInput({ onAgentProgress: (e) => events.push(e) }),
+        );
+        expect(events.some((e) => e.agentCategory === 'specialists')).toBe(
+            false,
         );
     });
 });

@@ -5,6 +5,17 @@ import { z } from 'zod';
 // carrier's `.main` slot at its boundary, so the fallback slot is never handed
 // to the builder — tests assert the single `main` model is used everywhere and
 // that a 2nd (fallback) slot is NEVER built.
+const mockLoggerLog = jest.fn();
+jest.mock('@libs/core/log/logger', () => ({
+    ...jest.requireActual('@libs/core/log/logger'),
+    createLogger: () => ({
+        log: (...args: unknown[]) => mockLoggerLog(...args),
+        warn: jest.fn(),
+        error: jest.fn(),
+        debug: jest.fn(),
+        verbose: jest.fn(),
+    }),
+}));
 jest.mock('@libs/llm/byok-to-vercel', () => ({
     buildModelFromSlot: jest.fn(() => ({ __model: 'main' })),
     getModelName: jest.fn(() => 'test-model'),
@@ -43,6 +54,7 @@ jest.mock('@libs/llm/reasoning-options', () => ({
 import {
     runStructuredReviewCall,
     runTextReviewCall,
+    withJsonUserHint,
 } from '@libs/llm/structured-review-call';
 import {
     NoObjectGeneratedError,
@@ -1174,6 +1186,216 @@ describe('runStructuredReviewCall — single retry owner (maxRetries:0 + cooldow
         assertNoSecondModelBuilt();
     });
 
+    // QA of #2700: the re-issue came 2-4 s after a 429 that asked for 4.86 s,
+    // landed inside the window and gave up (#2130).
+    it("RATE_LIMIT (429) naming its window → one re-issue after the provider's wait", async () => {
+        mockGetLimiter.mockReturnValue(null);
+        const rateErr: any = new Error(
+            'You exceeded your current quota, please check your plan and billing details. Please retry in 4.86s.',
+        );
+        rateErr.status = 429;
+        mockGenerate
+            .mockRejectedValueOnce(rateErr)
+            .mockResolvedValueOnce(ok({ violations: ['reissued'] }));
+
+        const out = await runStructuredReviewCall({ ...base });
+
+        expect(out).toEqual({ violations: ['reissued'] });
+        // The named wait, plus at most a second of spread.
+        const waitMs = (sleep as jest.Mock).mock.calls.at(-1)[0];
+        expect(waitMs).toBeGreaterThanOrEqual(4_860);
+        expect(waitMs).toBeLessThanOrEqual(5_860);
+    });
+
+    // QA of #2792: four one-shot calls on one per-minute limit waited the same
+    // named window and re-sent together; the limit let two through, and the
+    // other two met a second 429 naming when a slot frees, and gave up.
+    it('RATE_LIMIT (429) naming its window again → waits it again, then answers', async () => {
+        mockGetLimiter.mockReturnValue(null);
+        (sleep as jest.Mock).mockClear();
+        const random = jest.spyOn(Math, 'random').mockReturnValue(0.5);
+        const windowed = (s: string) =>
+            Object.assign(
+                new Error(`Resource exhausted. Please retry in ${s}.`),
+                { status: 429 },
+            );
+        mockGenerate
+            .mockRejectedValueOnce(windowed('20s'))
+            .mockRejectedValueOnce(windowed('19.99s'))
+            .mockRejectedValueOnce(windowed('0.5s'))
+            .mockResolvedValueOnce(ok({ violations: ['third re-issue'] }));
+
+        const out = await runStructuredReviewCall({ ...base });
+
+        expect(out).toEqual({ violations: ['third re-issue'] });
+        expect(mockGenerate).toHaveBeenCalledTimes(4);
+        const waits = (sleep as jest.Mock).mock.calls.map((c) => c[0]);
+        expect(waits).toHaveLength(3);
+        // Each named window, plus half of the one-second spread.
+        expect(waits).toEqual([20_500, 20_490, 1_000]);
+        random.mockRestore();
+        assertNoSecondModelBuilt();
+    });
+
+    // The QA's own setup: one key answers 429 for 20 s, then lets N requests
+    // through per rolling 20 s and tells the rest when a slot frees. Each row
+    // runs under ten spreads: one random draw passed 6 on 2 and another
+    // failed it, 7 of 25 runs (#2803 review). 7 and 8 on 2 are two reviews
+    // of one org running Kody Rules shards at once.
+    const seeded = (seed: number) => () => {
+        seed = (seed + 0x6d2b79f5) | 0;
+        let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+    };
+    const answeredOnOneLimit = async (
+        callers: number,
+        perWindow: number,
+        seed: number,
+    ): Promise<number> => {
+        jest.useFakeTimers({ now: 0 });
+        const random = jest
+            .spyOn(Math, 'random')
+            .mockImplementation(seeded(seed));
+        try {
+            mockGetLimiter.mockReturnValue(null);
+            (sleep as jest.Mock).mockImplementation(
+                (ms: number) => new Promise((done) => setTimeout(done, ms)),
+            );
+            const granted: number[] = [];
+            const limited = (ms: number) =>
+                Object.assign(
+                    new Error(
+                        `Resource exhausted. Please retry in ${(ms / 1000).toFixed(2)}s.`,
+                    ),
+                    { status: 429 },
+                );
+            mockGenerate.mockImplementation(() => {
+                const now = Date.now();
+                if (now < 20_000) return Promise.reject(limited(20_000 - now));
+                const open = granted.filter((t) => t > now - 20_000);
+                if (open.length >= perWindow) {
+                    return Promise.reject(limited(open[0] + 20_000 - now));
+                }
+                granted.push(now);
+                return Promise.resolve(ok({ violations: ['answered'] }));
+            });
+
+            const all = Promise.allSettled(
+                Array.from({ length: callers }, () =>
+                    runStructuredReviewCall({ ...base }),
+                ),
+            );
+            await jest.advanceTimersByTimeAsync(400_000);
+            const results = await all;
+            return results.filter((r) => r.status === 'fulfilled').length;
+        } finally {
+            random.mockRestore();
+            jest.useRealTimers();
+            (sleep as jest.Mock).mockImplementation(() => Promise.resolve());
+            mockGenerate.mockReset();
+        }
+    };
+
+    it.each([
+        [4, 2],
+        [6, 2],
+        [7, 2],
+        [8, 2],
+        [10, 2],
+        [4, 3],
+    ])(
+        '%i one-shot calls on one limit of %i per 20 s all answer, with no fallback, whatever the spread',
+        async (callers, perWindow) => {
+            for (let seed = 1; seed <= 10; seed++) {
+                expect(await answeredOnOneLimit(callers, perWindow, seed)).toBe(
+                    callers,
+                );
+            }
+        },
+    );
+
+    // The re-issues stop at 180 s of named windows (at most eight), so a
+    // limit that never frees reaches the fallback in about three minutes.
+    it.each([
+        ['20s', 9],
+        ['60s', 4],
+    ])(
+        'RATE_LIMIT (429) naming %s every time → the fallback after 180 s of windows',
+        async (window, calls) => {
+            mockGetLimiter.mockReturnValue(null);
+            (sleep as jest.Mock).mockClear();
+            const windowed = () =>
+                Object.assign(new Error(`Please retry in ${window}.`), {
+                    status: 429,
+                });
+            const errors = Array.from({ length: calls }, windowed);
+            errors.forEach((e) => mockGenerate.mockRejectedValueOnce(e));
+
+            const thrown = await runStructuredReviewCall({ ...base }).catch(
+                (e) => e,
+            );
+
+            expect(thrown).toBe(errors.at(-1));
+            expect(retriesWereExhausted(thrown)).toBe(true);
+            expect(mockGenerate).toHaveBeenCalledTimes(calls);
+            const waited = (sleep as jest.Mock).mock.calls.reduce(
+                (sum, c) => sum + c[0],
+                0,
+            );
+            expect(waited).toBeLessThanOrEqual(180_000 + (calls - 1) * 1_000);
+        },
+    );
+
+    it('a window, then a 429 naming none → that 429 goes to the fallback', async () => {
+        mockGetLimiter.mockReturnValue(null);
+        const spent = Object.assign(
+            new Error('Usage limit reached for 5 hour.'),
+            { status: 429 },
+        );
+        mockGenerate
+            .mockRejectedValueOnce(
+                Object.assign(new Error('Please retry in 20s.'), {
+                    status: 429,
+                }),
+            )
+            .mockRejectedValueOnce(spent);
+
+        const thrown = await runStructuredReviewCall({ ...base }).catch(
+            (e) => e,
+        );
+
+        expect(thrown).toBe(spent);
+        expect(retriesWereExhausted(thrown)).toBe(true);
+        expect(mockGenerate).toHaveBeenCalledTimes(2);
+    });
+
+    it('a window, then the slot cools down → no more re-issues', async () => {
+        const limiter = { isInCooldown: jest.fn(() => false) };
+        mockGetLimiter.mockReturnValue(limiter);
+        const again = Object.assign(new Error('Please retry in 20s.'), {
+            status: 429,
+        });
+        mockGenerate
+            .mockRejectedValueOnce(
+                Object.assign(new Error('Please retry in 20s.'), {
+                    status: 429,
+                }),
+            )
+            .mockImplementationOnce(() => {
+                limiter.isInCooldown.mockReturnValue(true);
+                return Promise.reject(again);
+            });
+
+        const thrown = await runStructuredReviewCall({ ...base }).catch(
+            (e) => e,
+        );
+
+        expect(thrown).toBe(again);
+        expect(retriesWereExhausted(thrown)).toBe(true);
+        expect(mockGenerate).toHaveBeenCalledTimes(2);
+    });
+
     it('RATE_LIMIT (429) twice → throws the second 429 marked exhausted', async () => {
         // A spent plan window (e.g. a 5-hour usage cap) answers 429 again.
         mockGetLimiter.mockReturnValue(null);
@@ -1375,6 +1597,118 @@ describe('MATRIX C — unparseable / transport (the fail-safe layer)', () => {
     });
 });
 
+describe('reroute-json — no valid object re-asks once through the reroute', () => {
+    it('re-asks with the JSON hint, still without Output.object, and returns the second answer', async () => {
+        mockGenerate
+            .mockResolvedValueOnce({ text: 'no object here', usage: {} })
+            .mockResolvedValueOnce({ text: '{"keep":true}', usage: {} });
+        await expect(
+            runStructuredReviewCall({
+                ...base,
+                schema: keepSchema,
+                byokConfig: zooKimiSlot,
+            }),
+        ).resolves.toEqual({ keep: true });
+        expect(mockGenerate).toHaveBeenCalledTimes(2);
+        const second = mockGenerate.mock.calls[1][0];
+        // Output.object is what an always-thinking model rejects.
+        expect(second.output).toBeUndefined();
+        expect(second.prompt).toBe(withJsonUserHint('usr'));
+        assertNoSecondModelBuilt();
+    });
+
+    it('throws after the second request when it has no valid object either (no 3rd call)', async () => {
+        mockGenerate
+            .mockResolvedValueOnce({ text: 'no object here', usage: {} })
+            .mockResolvedValueOnce({ text: 'still none', usage: {} });
+        await expect(
+            runStructuredReviewCall({
+                ...base,
+                schema: keepSchema,
+                byokConfig: zooKimiSlot,
+            }),
+        ).rejects.toThrow('produced no valid object');
+        expect(mockGenerate).toHaveBeenCalledTimes(2);
+    });
+
+    it('a 429 on the re-ask is handed to the fallback (retries exhausted)', async () => {
+        const limited: any = new Error('429 Too Many Requests');
+        limited.status = 429;
+        mockGenerate
+            .mockResolvedValueOnce({ text: 'no object here', usage: {} })
+            .mockRejectedValueOnce(limited);
+        const err = await runStructuredReviewCall({
+            ...base,
+            schema: keepSchema,
+            byokConfig: zooKimiSlot,
+        }).catch((e) => e);
+        expect(err).toBe(limited);
+        expect(retriesWereExhausted(err)).toBe(true);
+        expect(mockGenerate).toHaveBeenCalledTimes(2);
+    });
+
+    it('a reply the token limit cut off is not re-asked into the same limit', async () => {
+        mockGenerate.mockResolvedValueOnce({
+            text: '{"keep":',
+            finishReason: 'length',
+            usage: {},
+        });
+        await expect(
+            runStructuredReviewCall({
+                ...base,
+                schema: keepSchema,
+                byokConfig: zooKimiSlot,
+            }),
+        ).rejects.toThrow('produced no valid object');
+        expect(mockGenerate).toHaveBeenCalledTimes(1);
+    });
+
+    // Review on #2700: the OpenAI-compatible SDK maps an upstream's max_tokens
+    // to 'other'; a filter or a refusal would refuse again.
+    it.each(['other', 'content-filter'])(
+        'a reply that finished with %s is not re-asked',
+        async (finishReason) => {
+            mockGenerate.mockResolvedValueOnce({
+                text: '{"keep":',
+                finishReason,
+                usage: {},
+            });
+            await expect(
+                runStructuredReviewCall({
+                    ...base,
+                    schema: keepSchema,
+                    byokConfig: zooKimiSlot,
+                }),
+            ).rejects.toThrow('produced no valid object');
+            expect(mockGenerate).toHaveBeenCalledTimes(1);
+        },
+    );
+
+    it('the re-ask, the last request, takes an answer followed by a quoted line', async () => {
+        const answerThenQuote =
+            '{"keep":true}\n```ts\nconst x = await fetchUser(id);\n```';
+        mockGenerate
+            .mockResolvedValueOnce({
+                text: answerThenQuote,
+                finishReason: 'stop',
+                usage: {},
+            })
+            .mockResolvedValueOnce({
+                text: answerThenQuote,
+                finishReason: 'stop',
+                usage: {},
+            });
+        await expect(
+            runStructuredReviewCall({
+                ...base,
+                schema: keepSchema,
+                byokConfig: zooKimiSlot,
+            }),
+        ).resolves.toEqual({ keep: true });
+        expect(mockGenerate).toHaveBeenCalledTimes(2);
+    });
+});
+
 describe('reroute-json — a 429 is re-issued once, then handed to the fallback', () => {
     const rerouteSlot = {
         provider: 'moonshot',
@@ -1505,6 +1839,277 @@ describe('MATRIX D — input variants (request assembly threading, happy LLM.run
             byokConfig: slot,
         });
         expect(mockBuild.mock.calls[0][0]).toEqual(slot);
+    });
+});
+
+describe('promptCache — a one-shot call that shares a prefix with sibling calls', () => {
+    const claude = {
+        provider: 'anthropic',
+        apiKey: 'enc',
+        model: 'claude-sonnet-5-5',
+    } as any;
+    const claudeOnBedrock = {
+        provider: 'amazon_bedrock',
+        model: 'eu.anthropic.claude-sonnet-5-5',
+    } as any;
+    const gpt = {
+        provider: 'openai',
+        apiKey: 'enc',
+        model: 'gpt-6.1-sol',
+    } as any;
+    const gemini = {
+        provider: 'google_gemini',
+        apiKey: 'enc',
+        model: 'gemini-3.8-flash',
+    } as any;
+    const head = '<Rules>\n[1] no console\n</Rules>\n';
+    const user = `${head}<File path="a.ts">\n+console.log(1)\n</File>`;
+    const sent = (i = 0) => mockGenerate.mock.calls[i][0];
+    // Structured answer for both channels: Output.object and the reroute-json
+    // text path Claude 5.5 takes (always thinking, no forced tool_choice).
+    const answer = {
+        experimental_output: { ok: true },
+        text: '{"ok":true}',
+        usage: {},
+    };
+    const spanAttrs = (i = 0) =>
+        observabilityService.runAiSdkLLMInSpan.mock.calls[i][0].attrs;
+
+    it('sends today’s request when the call declares nothing', async () => {
+        mockGenerate.mockResolvedValueOnce(answer);
+        await runStructuredReviewCall({ ...base, user, byokConfig: claude });
+        expect(sent().prompt).toBe(user);
+        expect(sent().messages).toBeUndefined();
+        expect(typeof sent().system).toBe('string');
+        expect(spanAttrs().promptCacheMarked).toBeUndefined();
+    });
+
+    it('marks the shared head of the user turn on native Claude', async () => {
+        mockGenerate.mockResolvedValueOnce(answer);
+        await runStructuredReviewCall({
+            ...base,
+            user,
+            byokConfig: claude,
+            promptCache: { userPrefix: head },
+        });
+        expect(sent().prompt).toBeUndefined();
+        expect(sent().messages).toEqual([
+            {
+                role: 'user',
+                content: [
+                    {
+                        type: 'text',
+                        text: head,
+                        providerOptions: {
+                            anthropic: { cacheControl: { type: 'ephemeral' } },
+                        },
+                    },
+                    { type: 'text', text: user.slice(head.length) },
+                ],
+            },
+        ]);
+        expect(spanAttrs().promptCacheMarked).toBe('userPrefix');
+    });
+
+    it('marks it with a cachePoint on Claude on Bedrock', async () => {
+        mockGenerate.mockResolvedValueOnce(answer);
+        await runStructuredReviewCall({
+            ...base,
+            user,
+            byokConfig: claudeOnBedrock,
+            promptCache: { userPrefix: head },
+        });
+        expect(sent().messages[0].content[0].providerOptions).toEqual({
+            bedrock: { cachePoint: { type: 'default' } },
+        });
+    });
+
+    it('marks it on OpenAI gpt-5.6+ and puts the request in explicit mode', async () => {
+        mockGenerate.mockResolvedValueOnce(answer);
+        await runStructuredReviewCall({
+            ...base,
+            user,
+            byokConfig: gpt,
+            promptCache: { userPrefix: head },
+        });
+        expect(sent().messages[0].content[0].providerOptions).toEqual({
+            openai: { promptCacheBreakpoint: { mode: 'explicit' } },
+        });
+        expect(sent().providerOptions).toEqual({
+            __providerOptions: 'reasoning',
+            openai: { promptCacheOptions: { mode: 'explicit' } },
+        });
+    });
+
+    it('leaves a provider that takes no marker on today’s request', async () => {
+        mockGenerate.mockResolvedValueOnce(answer);
+        await runStructuredReviewCall({
+            ...base,
+            user,
+            byokConfig: gemini,
+            promptCache: { userPrefix: head },
+        });
+        expect(sent().prompt).toBe(user);
+        expect(sent().messages).toBeUndefined();
+    });
+
+    it('marks the system prompt when the call declares it shared', async () => {
+        mockGenerate.mockResolvedValueOnce(answer);
+        await runStructuredReviewCall({
+            ...base,
+            user,
+            byokConfig: claude,
+            promptCache: { system: true },
+        });
+        expect(sent().system).toEqual({
+            role: 'system',
+            content: expect.stringMatching(/^sys/),
+            providerOptions: {
+                anthropic: { cacheControl: { type: 'ephemeral' } },
+            },
+        });
+        expect(sent().prompt).toBe(user);
+    });
+
+    it('marks the head and keeps the JSON hint in the tail when the re-ask appends it', async () => {
+        const parseFail = new NoObjectGeneratedError({
+            message: 'No object generated: could not parse the response',
+            text: 'not json at all',
+            cause: new JSONParseError({ text: 'not json at all', cause: null }),
+            usage: undefined,
+            finishReason: 'stop',
+            response: undefined,
+        } as any);
+        mockGenerate
+            .mockRejectedValueOnce(parseFail)
+            .mockResolvedValueOnce(answer);
+        await runStructuredReviewCall({
+            ...base,
+            schema: z.object({ ok: z.boolean() }),
+            user,
+            byokConfig: gpt,
+            promptCache: { userPrefix: head },
+        });
+        expect(mockGenerate).toHaveBeenCalledTimes(2);
+        const [headPart, tailPart] = sent(1).messages[0].content;
+        expect(headPart.text).toBe(head);
+        expect(headPart.providerOptions).toEqual({
+            openai: { promptCacheBreakpoint: { mode: 'explicit' } },
+        });
+        expect(tailPart.text.startsWith(user.slice(head.length))).toBe(true);
+        expect(tailPart.text.toLowerCase()).toContain('json');
+    });
+
+    it('leaves the turn whole, JSON hint included, on a provider that takes no marker', async () => {
+        const glm = {
+            provider: 'open_router',
+            model: 'z-ai/glm-5.3',
+            apiKey: 'enc',
+        } as any;
+        mockGenerate.mockResolvedValueOnce(answer);
+        // open_router takes no marker: the split must not happen, and the hint must survive.
+        await runStructuredReviewCall({
+            ...base,
+            schema: z.object({ ok: z.boolean() }),
+            user,
+            byokConfig: glm,
+            promptCache: { userPrefix: head },
+        });
+        expect(sent().prompt.startsWith(user)).toBe(true);
+        expect(sent().prompt.toLowerCase()).toContain('json');
+    });
+
+    it('keeps the marker on a re-issue after a rate limit', async () => {
+        const rateLimited = Object.assign(new Error('429 Too Many Requests'), {
+            statusCode: 429,
+        });
+        mockGenerate
+            .mockRejectedValueOnce(rateLimited)
+            .mockResolvedValueOnce(answer);
+        await runStructuredReviewCall({
+            ...base,
+            user,
+            byokConfig: claude,
+            promptCache: { userPrefix: head },
+        });
+        expect(mockGenerate).toHaveBeenCalledTimes(2);
+        expect(sent(1).messages[0].content[0].text).toBe(head);
+    });
+
+    it('drops an automatic Anthropic cacheControl from caller options on a marked call', async () => {
+        mockGenerate.mockResolvedValueOnce(answer);
+        await runStructuredReviewCall({
+            ...base,
+            user,
+            byokConfig: claude,
+            promptCache: { userPrefix: head },
+            providerOptions: {
+                anthropic: {
+                    cacheControl: { type: 'ephemeral' },
+                    effort: 'low',
+                },
+            },
+        });
+        expect(sent().providerOptions).toEqual({
+            anthropic: { effort: 'low' },
+        });
+        expect(spanAttrs().promptCacheAutoDropped).toBe(true);
+    });
+
+    it('logs the dropped automatic cacheControl with the caller’s PR context', async () => {
+        mockGenerate.mockResolvedValueOnce(answer);
+        await runStructuredReviewCall({
+            ...base,
+            runName: 'drop-log-context-run',
+            organizationId: 'org-log-context',
+            attrs: {
+                prNumber: 42,
+                teamId: 'team-1',
+                note: 'free text from the caller',
+            },
+            user,
+            byokConfig: claude,
+            promptCache: { userPrefix: head },
+            providerOptions: {
+                anthropic: { cacheControl: { type: 'ephemeral' } },
+            },
+        });
+        const logged = mockLoggerLog.mock.calls
+            .map(([entry]) => entry)
+            .find((e: any) =>
+                String(e?.message).includes('drop-log-context-run'),
+            );
+        expect(logged?.metadata).toMatchObject({
+            runName: 'drop-log-context-run',
+            organizationId: 'org-log-context',
+            prNumber: 42,
+            teamId: 'team-1',
+        });
+        expect(logged?.metadata).not.toHaveProperty('note');
+    });
+
+    it('records a declared head the turn does not start with', async () => {
+        mockGenerate.mockResolvedValueOnce(answer);
+        await runStructuredReviewCall({
+            ...base,
+            user,
+            byokConfig: claude,
+            promptCache: { userPrefix: 'something else' },
+        });
+        expect(sent().prompt).toBe(user);
+        expect(spanAttrs().promptCacheSkipped).toBe('prefix-mismatch');
+    });
+
+    it('applies to plain-text calls too', async () => {
+        mockGenerate.mockResolvedValueOnce({ text: 'ok', usage: {} });
+        await runTextReviewCall({
+            system: 'sys',
+            user,
+            runName: 'text.run',
+            byokConfig: claude,
+            promptCache: { userPrefix: head },
+        });
+        expect(sent().messages[0].content[0].text).toBe(head);
     });
 });
 

@@ -15,7 +15,11 @@ jest.mock("src/core/utils/helpers", () => ({
 
 // fetch.ts pulls these in at module scope for sibling functions; stub them
 // so importing the module under test stays isolated.
-jest.mock("./utils", () => ({ billingFetch: jest.fn() }));
+const billingRequestMock = jest.fn();
+jest.mock("./utils", () => ({
+    billingFetch: jest.fn(),
+    billingRequest: (...args: unknown[]) => billingRequestMock(...args),
+}));
 jest.mock("@services/organizations/fetch", () => ({
     getOrganizationId: jest.fn().mockResolvedValue("org-1"),
 }));
@@ -32,7 +36,10 @@ describe("requestTrialExtension", () => {
 
         const result = await requestTrialExtension({
             teamId: "team-1",
-            request: { teamSize: 12, message: "Evaluating for the platform team" },
+            request: {
+                teamSize: 12,
+                message: "Evaluating for the platform team",
+            },
         });
 
         expect(result).toEqual({ success: true });
@@ -75,5 +82,130 @@ describe("requestTrialExtension", () => {
         });
 
         expect(result.success).toBe(false);
+    });
+});
+
+describe("updateCreditAutoTopUp monthly cap contract", () => {
+    it.each([100, 0, null, undefined])(
+        "forwards the cap %p without changing its meaning",
+        async (monthlyLimitUsd) => {
+            billingRequestMock.mockResolvedValue({ monthlyLimitUsd });
+            const { updateCreditAutoTopUp } = await import("./fetch");
+            const result = await updateCreditAutoTopUp({
+                teamId: "team-1",
+                enabled: true,
+                monthlyLimitUsd,
+            });
+            expect(billingRequestMock).toHaveBeenLastCalledWith(
+                "credits/auto-topup",
+                {
+                    method: "POST",
+                    body: {
+                        organizationId: "org-1",
+                        teamId: "team-1",
+                        enabled: true,
+                        monthlyLimitUsd,
+                    },
+                },
+            );
+            expect(result).toEqual({ monthlyLimitUsd });
+        },
+    );
+});
+
+describe("getTrialTerms", () => {
+    const billingFetchMock = () =>
+        jest.requireMock("./utils").billingFetch as jest.Mock;
+
+    beforeEach(() => billingFetchMock().mockReset());
+
+    it("returns billing's length and included reviews for a new trial", async () => {
+        billingFetchMock().mockResolvedValue({
+            trialDays: 7,
+            trialReviewCreditsIncluded: 5,
+        });
+        const { getTrialTerms } = await import("./fetch");
+
+        await expect(getTrialTerms()).resolves.toEqual({
+            trialDays: 7,
+            trialReviewCreditsIncluded: 5,
+        });
+        expect(billingFetchMock()).toHaveBeenCalledWith("trial-terms");
+    });
+
+    it("returns null on self-hosted without asking billing", async () => {
+        // fetch.ts reads the flag at call time, so flipping the mocked
+        // module's export is enough.
+        const selfHosted = jest.requireMock("src/core/utils/self-hosted");
+        selfHosted.isSelfHosted = true;
+        try {
+            const { getTrialTerms } = await import("./fetch");
+
+            await expect(getTrialTerms()).resolves.toBeNull();
+            expect(billingFetchMock()).not.toHaveBeenCalled();
+        } finally {
+            selfHosted.isSelfHosted = false;
+        }
+    });
+
+    it.each([
+        [
+            "billing predates the route (404)",
+            () =>
+                billingFetchMock().mockRejectedValue(
+                    Object.assign(new Error("404"), { statusCode: 404 }),
+                ),
+        ],
+        [
+            "a number is missing",
+            () => billingFetchMock().mockResolvedValue({ trialDays: 7 }),
+        ],
+    ])(
+        "returns null when %s, so no number is guessed",
+        async (_label, arrange) => {
+            arrange();
+            const { getTrialTerms } = await import("./fetch");
+
+            await expect(getTrialTerms()).resolves.toBeNull();
+        },
+    );
+
+    it.each([
+        ["a 5xx", Object.assign(new Error("503"), { statusCode: 503 })],
+        ["a network failure", new Error("Network error: fetch failed")],
+    ])("throws on %s, so the query retries", async (_label, error) => {
+        billingFetchMock().mockRejectedValue(error);
+        const { getTrialTerms } = await import("./fetch");
+
+        await expect(getTrialTerms()).rejects.toBe(error);
+    });
+});
+
+describe("getOrganizationMemberLabels", () => {
+    beforeEach(() => {
+        authorizedFetchMock.mockReset();
+    });
+
+    it("requests every 25-ID batch at once and keeps the labels of those that answered", async () => {
+        const pending: Array<(value: unknown) => void> = [];
+        authorizedFetchMock.mockImplementation(
+            () =>
+                new Promise((resolve, reject) =>
+                    pending.push(pending.length === 1 ? reject : resolve),
+                ),
+        );
+        const { getOrganizationMemberLabels } = await import("./fetch");
+        const ids = Array.from({ length: 30 }, (_, i) => `id-${i}`);
+
+        const labels = getOrganizationMemberLabels({ teamId: "team-1", ids });
+        await Promise.resolve();
+
+        expect(authorizedFetchMock).toHaveBeenCalledTimes(2);
+        expect(
+            authorizedFetchMock.mock.calls[1][1].params.ids.split(","),
+        ).toHaveLength(5);
+        pending[0]({ "id-0": "Ada", "id-1": 7 });
+        pending[1](new Error("502"));
+        await expect(labels).resolves.toEqual({ "id-0": "Ada" });
     });
 });

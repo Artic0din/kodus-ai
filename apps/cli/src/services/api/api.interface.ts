@@ -16,6 +16,11 @@ import type {
     LLMConfigStatus,
     SaveCodeReviewConfigParams,
     SaveCodeReviewConfigResult,
+    PreviewPrRiskParams,
+    PreviewPrRiskResult,
+    DefaultRiskRules,
+    PreviewPrApprovalParams,
+    PreviewPrApprovalResult,
     TestByokModelResult,
 } from '../../types/review-settings.js';
 import type {
@@ -173,6 +178,15 @@ export interface IConfigApi {
         accessToken: string,
         params: SaveCodeReviewConfigParams,
     ): Promise<SaveCodeReviewConfigResult>;
+    previewPrRisk(
+        accessToken: string,
+        params: PreviewPrRiskParams,
+    ): Promise<PreviewPrRiskResult>;
+    getDefaultRiskCriteria(accessToken: string): Promise<DefaultRiskRules>;
+    previewPrApproval(
+        accessToken: string,
+        params: PreviewPrApprovalParams,
+    ): Promise<PreviewPrApprovalResult>;
     getLLMConfigStatus(accessToken: string): Promise<LLMConfigStatus>;
     testByokModel(
         accessToken: string,

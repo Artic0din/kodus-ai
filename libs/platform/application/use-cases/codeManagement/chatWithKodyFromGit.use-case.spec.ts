@@ -5,6 +5,16 @@ jest.mock('@libs/common/utils/thread-id', () => ({
     })),
 }));
 
+// Pass-through by default; a spec makes the open's observation fail.
+jest.mock('@libs/core/log/langfuse', () => ({
+    ...jest.requireActual('@libs/core/log/langfuse'),
+    withLangfuseObservation: jest.fn(
+        (_name: string, fn: (traceId?: string) => Promise<unknown>) =>
+            fn(undefined),
+    ),
+}));
+
+import { withLangfuseObservation } from '@libs/core/log/langfuse';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 
 import { ChatWithKodyFromGitUseCase } from './chatWithKodyFromGit.use-case';
@@ -163,6 +173,36 @@ describe('ChatWithKodyFromGitUseCase', () => {
         );
     });
 
+    it('hands a quote reply to the Business Logic replies, the mention after the quote', async () => {
+        const handle = jest.fn().mockResolvedValue({ handled: true });
+        (useCase as any).businessLogicReplies = { handle };
+        const body =
+            '> Only teachers can download the export\n\n@kody this is done in the guard';
+
+        await useCase.execute({
+            event: 'issue_comment',
+            platformType: PlatformType.GITHUB,
+            payload: {
+                action: 'created',
+                repository: { id: 'repo-1', name: 'kodus-extension' },
+                issue: {
+                    id: 456,
+                    body: 'PR description body',
+                    pull_request: {
+                        url: 'https://api.github.com/repos/kodus/kodus-extension/pulls/132',
+                    },
+                },
+                comment: { id: 123, body },
+                sender: { id: 'user-1', login: 'alice' },
+            },
+        } as any);
+
+        expect(handle).toHaveBeenCalledWith(
+            expect.objectContaining({ message: body }),
+        );
+        expect(conversationAgentUseCase.execute).not.toHaveBeenCalled();
+    });
+
     it('reads the branch from the PR when the GitHub comment webhook leaves it out', async () => {
         (codeManagementService as any).getPullRequest = jest
             .fn()
@@ -195,6 +235,77 @@ describe('ChatWithKodyFromGitUseCase', () => {
                 }),
             }),
         );
+    });
+
+    describe('Forgejo inline replies (#2790 review)', () => {
+        // Real Forgejo shape: a reply in Kody's submitted review is an
+        // issue_comment whose URL carries no /files# and no path.
+        const reply = (id: number) => ({
+            event: 'issue_comment',
+            platformType: PlatformType.FORGEJO,
+            payload: {
+                action: 'created',
+                is_pull: true,
+                repository: {
+                    id: 26,
+                    name: 'r',
+                    full_name: 'o/r',
+                    html_url: 'https://codeberg.org/o/r',
+                },
+                issue: { number: 21, pull_request: { merged: false } },
+                comment: {
+                    id,
+                    body: '@kody is this still needed for CU-86a1b2c3d?',
+                    html_url: `https://codeberg.org/o/r/pulls/21#issuecomment-${id}`,
+                    user: { id: 7, login: 'bob' },
+                },
+                sender: { id: 7, login: 'bob' },
+            },
+        });
+        const run = async (reviewComments: object[]) => {
+            codeManagementService.getPullRequestReviewComment.mockResolvedValue(
+                reviewComments,
+            );
+            const businessLogic = jest
+                .spyOn(useCase as any, 'handleBusinessLogicReply')
+                .mockResolvedValue(true);
+            const conversation = jest
+                .spyOn(useCase as any, 'handleConversationFlow')
+                .mockResolvedValue(undefined);
+            await useCase.execute(reply(50) as any);
+            return { businessLogic, conversation };
+        };
+
+        it('routes an @kody reply under a Kody code finding to the conversation flow, not Business Logic', async () => {
+            const { businessLogic, conversation } = await run([
+                {
+                    id: 40,
+                    body: 'Possible null.\n<!-- kody-codereview -->',
+                    path: 'a.ts',
+                    position: 3,
+                },
+                { id: 50, body: 'reply', path: 'a.ts', position: 3 },
+            ]);
+
+            expect(businessLogic).not.toHaveBeenCalled();
+            expect(conversation).toHaveBeenCalledTimes(1);
+        });
+
+        it('offers the comment to Business Logic when the review comments cannot be read', async () => {
+            // The conversation flow reads the same list and cannot answer;
+            // a top-level waiver or dispute still gets recorded.
+            const { businessLogic } = await run(null as any);
+
+            expect(businessLogic).toHaveBeenCalledTimes(1);
+        });
+
+        it('still offers a top-level comment to Business Logic first', async () => {
+            const { businessLogic } = await run([
+                { id: 40, body: 'finding', path: 'a.ts', position: 3 },
+            ]);
+
+            expect(businessLogic).toHaveBeenCalledTimes(1);
+        });
     });
 
     it('resolves a Forgejo comment on the instance that sent it', async () => {
@@ -243,6 +354,7 @@ describe('ChatWithKodyFromGitUseCase', () => {
                     owner: 'beta',
                 },
                 host: 'git.beta.example',
+                repositoryFullName: 'beta/api',
             },
             PlatformType.FORGEJO,
         );
@@ -250,6 +362,67 @@ describe('ChatWithKodyFromGitUseCase', () => {
             PlatformType.FORGEJO,
             '26',
             { host: 'git.beta.example', repositoryFullName: 'beta/api' },
+        );
+    });
+
+    it('resolves a GitLab comment on the server that sent it', async () => {
+        // GitLab numbers projects per instance: project 9 of gitlab-b.example
+        // must not be answered as another server's project 9.
+        const webhookContextService = {
+            getContext: jest.fn().mockResolvedValue(null),
+        };
+        const gitlab = new ChatWithKodyFromGitUseCase(
+            codeManagementService as any,
+            conversationAgentUseCase as any,
+            businessValidationService as any,
+            permissionValidationService as any,
+            leaseManager as any,
+            pullRequestsService as any,
+            undefined,
+            undefined,
+            undefined,
+            webhookContextService as any,
+        );
+
+        await gitlab.execute({
+            event: 'Note Hook',
+            platformType: PlatformType.GITLAB,
+            payload: {
+                object_kind: 'note',
+                user: { id: 7, username: 'bob' },
+                project: {
+                    id: 9,
+                    name: 'billing-api',
+                    path_with_namespace: 'globex/billing-api',
+                    web_url: 'https://gitlab-b.example/globex/billing-api',
+                    git_http_url:
+                        'https://gitlab-b.example/globex/billing-api.git',
+                },
+                object_attributes: {
+                    id: 123,
+                    note: '@kody what does this do?',
+                    noteable_type: 'MergeRequest',
+                },
+                merge_request: { iid: 21, description: 'PR description' },
+            },
+        } as any);
+
+        expect(
+            codeManagementService.findTeamAndOrganizationIdByConfigKey,
+        ).toHaveBeenCalledWith(
+            expect.objectContaining({
+                host: 'gitlab-b.example',
+                repositoryFullName: 'globex/billing-api',
+            }),
+            PlatformType.GITLAB,
+        );
+        expect(webhookContextService.getContext).toHaveBeenCalledWith(
+            PlatformType.GITLAB,
+            '9',
+            {
+                host: 'gitlab-b.example',
+                repositoryFullName: 'globex/billing-api',
+            },
         );
     });
 
@@ -281,7 +454,12 @@ describe('ChatWithKodyFromGitUseCase', () => {
             platformType: PlatformType.GITHUB,
             payload: {
                 action: 'created',
-                repository: { id: 'repo-1', name: 'kodus-extension' },
+                repository: {
+                    id: 'repo-1',
+                    name: 'kodus-extension',
+                    full_name: 'kodus/kodus-extension',
+                    html_url: 'https://github.com/kodus/kodus-extension',
+                },
                 issue: {
                     id: 456,
                     body: 'PR description body',
@@ -294,10 +472,15 @@ describe('ChatWithKodyFromGitUseCase', () => {
             },
         } as any);
 
+        // Resolved on the server that sent the comment (per server on GitHub
+        // Enterprise Server).
         expect(webhookContextService.getContext).toHaveBeenCalledWith(
             PlatformType.GITHUB,
             'repo-1',
-            undefined,
+            {
+                host: 'github.com',
+                repositoryFullName: 'kodus/kodus-extension',
+            },
         );
         expect(businessValidationService.validate).toHaveBeenCalledWith(
             expect.objectContaining({
@@ -451,15 +634,17 @@ describe('ChatWithKodyFromGitUseCase', () => {
     });
 
     it("asks the other platforms for the organization's members, and knows the PR's author", async () => {
-        const getListMembers = jest.fn(async () => [{ id: 7, name: 'Nina' }]);
+        const getListMembers = jest.fn(async () => [
+            { id: 'u7', name: 'Nina' },
+        ]);
         (useCase as any).codeManagementService = { getListMembers };
         const access = (userId: number, authorId = 9) =>
             (useCase as any).senderAccess(
                 {
                     platformType: PlatformType.BITBUCKET,
                     payload: {
-                        actor: { account_id: userId, display_name: 'someone' },
-                        pullrequest: { author: { account_id: authorId } },
+                        actor: { uuid: `{u${userId}}`, display_name: 'Nina' },
+                        pullrequest: { author: { uuid: `{u${authorId}}` } },
                     },
                 },
                 { organizationId: 'org-1' },
@@ -476,9 +661,24 @@ describe('ChatWithKodyFromGitUseCase', () => {
         );
         getListMembers.mockRejectedValueOnce(new Error('403'));
         await expect(access(7)).rejects.toThrow('403');
+        // An actor with only account_id names no key members are listed by:
+        // it cannot be checked, rather than read as a non-member.
+        await expect(
+            (useCase as any).senderAccess(
+                {
+                    platformType: PlatformType.BITBUCKET,
+                    payload: {
+                        actor: { account_id: 'u7', display_name: 'Nina' },
+                        pullrequest: { author: { uuid: '{u9}' } },
+                    },
+                },
+                { organizationId: 'org-1' },
+                { id: 'repo-1' },
+            ),
+        ).rejects.toThrow(/named no commenter/);
     });
 
-    it("asks GitLab for the commenter's level, never the member list, and knows Forgejo's author", async () => {
+    it("asks GitLab and Forgejo for the commenter's permission, never the member list, and knows Forgejo's author", async () => {
         const getListMembers = jest.fn();
         const userCanWrite = jest.fn(async () => false);
         (useCase as any).codeManagementService = {
@@ -545,7 +745,6 @@ describe('ChatWithKodyFromGitUseCase', () => {
             ),
         ).rejects.toThrow(/could not say/);
 
-        getListMembers.mockResolvedValueOnce([]);
         await expect(
             (useCase as any).senderAccess(
                 {
@@ -557,9 +756,33 @@ describe('ChatWithKodyFromGitUseCase', () => {
                     },
                 },
                 { organizationId: 'org-1' },
+                { id: 'repo-1', name: 'acme/api' },
+            ),
+        ).resolves.toEqual({ isAuthor: true, canWrite: false });
+        expect(userCanWrite).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+                login: 'ana',
+                repository: { id: 'repo-1', name: 'acme/api' },
+            }),
+            PlatformType.FORGEJO,
+        );
+        expect(getListMembers).not.toHaveBeenCalled();
+
+        // An empty member list is a read that failed, not nobody.
+        getListMembers.mockResolvedValueOnce([]);
+        await expect(
+            (useCase as any).senderAccess(
+                {
+                    platformType: PlatformType.BITBUCKET,
+                    payload: {
+                        actor: { uuid: '{u5}' },
+                        pullrequest: { author: { uuid: '{u9}' } },
+                    },
+                },
+                { organizationId: 'org-1' },
                 { id: 'repo-1' },
             ),
-        ).resolves.toMatchObject({ isAuthor: true });
+        ).rejects.toThrow(/no members/);
     });
 
     // A bare `#12` is read from the PR's repository, which needs its owner.
@@ -642,6 +865,33 @@ describe('ChatWithKodyFromGitUseCase', () => {
             }),
         );
         expect(response).toContain('comment on this pull request is updated');
+
+        // A re-check that lands on the same verdict says so (#2423).
+        businessValidationService.validate.mockResolvedValueOnce({
+            outcome,
+            references: [],
+            attempts: [],
+            trackers: ['Linear'],
+        });
+        publisher.publish.mockResolvedValueOnce({
+            outcome,
+            comment: 'updated',
+            changed: false,
+        });
+        const again = await (useCase as any).handleBusinessLogicValidation({
+            prepareContext: {
+                userQuestion: '@kody -v business-logic',
+                repository: { id: 'repo-1', name: 'kodus-extension' },
+                pullRequest: { pullRequestNumber: 132 },
+            },
+            organizationAndTeamData: {
+                organizationId: 'org-1',
+                teamId: 'team-1',
+            },
+            thread: undefined,
+        });
+        expect(again).toContain('same result as before');
+        expect(again).not.toContain('updated');
     });
 
     it('does not say the comment was updated when the command posts the first one', async () => {
@@ -808,6 +1058,31 @@ describe('ChatWithKodyFromGitUseCase', () => {
             );
         });
 
+        it('says the subscription check is unavailable, not that the trial ended, when the license read fails', async () => {
+            // Billing answered 5xx / timed out (#2452): the org may be paying,
+            // so the reply must not send it to the plan page.
+            permissionValidationService.validateExecutionPermissions.mockResolvedValue(
+                {
+                    allowed: false,
+                    errorType: 'LICENSE_UNAVAILABLE',
+                },
+            );
+
+            await useCase.execute(conversationPayload());
+
+            expect(conversationAgentUseCase.execute).not.toHaveBeenCalled();
+            expect(
+                codeManagementService.createResponseToComment,
+            ).toHaveBeenCalledTimes(1);
+            const { body } =
+                codeManagementService.createResponseToComment.mock.calls[0][0];
+            expect(body).toContain(
+                'the license service is temporarily unreachable',
+            );
+            expect(body).not.toContain('trial has ended');
+            expect(body).not.toContain('BYOK');
+        });
+
         it('runs the agent for a managed/BYOK plan that returns NOT_ERROR (no per-seat block)', async () => {
             // A paid managed (or BYOK) org validated without a userGitId comes
             // back allowed:false + errorType NOT_ERROR — the "we skipped the
@@ -832,32 +1107,143 @@ describe('ChatWithKodyFromGitUseCase', () => {
             );
         });
 
-        it('continues with a null sandbox when sandbox creation fails', async () => {
-            permissionValidationService.validateExecutionPermissions.mockResolvedValue(
-                {
-                    allowed: true,
-                    byokConfig: { main: { provider: 'anthropic' } },
-                },
-            );
-            leaseManager.acquire.mockRejectedValue(
-                new Error('git clone failed with 403'),
-            );
+        describe('sandbox opened on the first repository read (#2629)', () => {
+            const readsWith =
+                (read: (open: () => Promise<any>) => Promise<unknown>) =>
+                async ({
+                    openSandbox,
+                }: {
+                    openSandbox: () => Promise<any>;
+                }) => {
+                    await read(openSandbox);
+                    return 'an answer';
+                };
 
-            await useCase.execute(conversationPayload());
+            it('opens nothing for a reply that reads no code', async () => {
+                await useCase.execute(conversationPayload());
 
-            expect(conversationAgentUseCase.execute).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    sandbox: expect.objectContaining({ type: 'null' }),
-                }),
-            );
-            expect(leaseManager.release).not.toHaveBeenCalled();
-            expect(
-                codeManagementService.createResponseToComment,
-            ).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    body: expect.stringContaining('an answer'),
-                }),
-            );
+                expect(conversationAgentUseCase.execute).toHaveBeenCalledWith(
+                    expect.objectContaining({
+                        openSandbox: expect.any(Function),
+                    }),
+                );
+                expect(
+                    codeManagementService.getCloneParams,
+                ).not.toHaveBeenCalled();
+                expect(leaseManager.acquire).not.toHaveBeenCalled();
+                expect(leaseManager.release).not.toHaveBeenCalled();
+            });
+
+            it('opens once for parallel first reads and releases after the run', async () => {
+                const sandbox = { type: 'e2b', remoteCommands: {} };
+                leaseManager.acquire.mockResolvedValue({
+                    sandbox,
+                    leaseId: 'lease-test',
+                    wasCreated: false,
+                    sandboxId: 'sb-test',
+                });
+                let opened: unknown[] = [];
+                conversationAgentUseCase.execute.mockImplementation(
+                    readsWith(async (open) => {
+                        opened = await Promise.all([open(), open()]);
+                        expect(leaseManager.release).not.toHaveBeenCalled();
+                    }),
+                );
+
+                await useCase.execute(conversationPayload());
+
+                expect(opened).toEqual([sandbox, sandbox]);
+                expect(
+                    codeManagementService.getCloneParams,
+                ).toHaveBeenCalledTimes(1);
+                expect(leaseManager.acquire).toHaveBeenCalledTimes(1);
+                expect(leaseManager.acquire).toHaveBeenCalledWith(
+                    expect.stringContaining(ORG_UUID),
+                    'conversation',
+                    5 * 60 * 1000,
+                    undefined,
+                );
+                expect(leaseManager.release).toHaveBeenCalledTimes(1);
+                expect(leaseManager.release).toHaveBeenCalledWith('lease-test');
+            });
+
+            it('continues with a null sandbox when the open fails', async () => {
+                leaseManager.acquire.mockRejectedValue(
+                    new Error('git clone failed with 403'),
+                );
+                let opened: any;
+                conversationAgentUseCase.execute.mockImplementation(
+                    readsWith(async (open) => {
+                        opened = await open();
+                    }),
+                );
+
+                await useCase.execute(conversationPayload());
+
+                expect(opened).toEqual(
+                    expect.objectContaining({ type: 'null' }),
+                );
+                expect(leaseManager.release).not.toHaveBeenCalled();
+                expect(
+                    codeManagementService.createResponseToComment,
+                ).toHaveBeenCalledWith(
+                    expect.objectContaining({
+                        body: expect.stringContaining('an answer'),
+                    }),
+                );
+            });
+
+            it('keeps the reply and releases the lease when the open fails after acquiring', async () => {
+                (withLangfuseObservation as jest.Mock).mockImplementationOnce(
+                    async (_name: string, fn: () => Promise<unknown>) => {
+                        await fn();
+                        throw new Error('span export failed');
+                    },
+                );
+                // The repository tools catch a rejected open (they answer
+                // REPOSITORY_UNAVAILABLE), as this read does.
+                conversationAgentUseCase.execute.mockImplementation(
+                    readsWith((open) => open().catch(() => undefined)),
+                );
+
+                await useCase.execute(conversationPayload());
+                expect(leaseManager.release).toHaveBeenCalledWith('lease-test');
+                expect(
+                    codeManagementService.createResponseToComment,
+                ).toHaveBeenCalledWith(
+                    expect.objectContaining({
+                        body: expect.stringContaining('an answer'),
+                    }),
+                );
+            });
+
+            it('releases a lease whose open was still in flight when the run ended', async () => {
+                let grant!: (lease: unknown) => void;
+                leaseManager.acquire.mockReturnValue(
+                    new Promise((resolve) => (grant = resolve)),
+                );
+                conversationAgentUseCase.execute.mockImplementation(
+                    async ({ openSandbox }) => {
+                        void openSandbox();
+                        // The run ends (here, by failing) before the open does.
+                        setTimeout(
+                            () =>
+                                grant({
+                                    sandbox: { type: 'e2b' },
+                                    leaseId: 'late-lease',
+                                    wasCreated: true,
+                                    sandboxId: 'sb',
+                                }),
+                            10,
+                        );
+                        throw new Error('model timed out');
+                    },
+                );
+
+                await useCase.execute(conversationPayload());
+
+                expect(leaseManager.release).toHaveBeenCalledWith('late-lease');
+            });
         });
     });
 
@@ -947,6 +1333,13 @@ describe('ChatWithKodyFromGitUseCase', () => {
         });
         permissionValidationService.validateExecutionPermissions.mockResolvedValue(
             { allowed: true },
+        );
+        // Clone params are resolved when the agent first reads the repository.
+        conversationAgentUseCase.execute.mockImplementation(
+            async ({ openSandbox }) => {
+                await openSandbox();
+                return 'an answer';
+            },
         );
 
         await useCase.execute({
@@ -1242,5 +1635,99 @@ describe('ChatWithKodyFromGitUseCase — rule behind the finding', () => {
                 }),
             }),
         );
+    });
+
+    describe('Forgejo lookups (#2779)', () => {
+        // Forgejo sends every PR comment, general or code, as issue_comment
+        // with the same shape: issue + pull_request, no path or review id.
+        const forgejoComment = (id: number, pullRequest: object = {}) => ({
+            event: 'issue_comment',
+            platformType: PlatformType.FORGEJO,
+            payload: {
+                action: 'created',
+                is_pull: true,
+                repository: {
+                    id: 26,
+                    full_name: 'o/r',
+                    default_branch: 'main',
+                },
+                issue: {
+                    number: 21,
+                    body: 'Issue body',
+                    pull_request: { merged: false },
+                },
+                pull_request: { number: 21, ...pullRequest },
+                comment: {
+                    id,
+                    body: '@kody explain',
+                    html_url: `https://codeberg.org/o/r/pulls/21#issuecomment-${id}`,
+                    pull_request_url: 'https://codeberg.org/o/r/pulls/21',
+                    user: { id: 7, login: 'bob' },
+                },
+                sender: { id: 7, login: 'bob' },
+            },
+        });
+        const issueComment = {
+            ...forgejoComment(123),
+            payload: {
+                ...forgejoComment(123).payload,
+                pull_request: undefined,
+            },
+        };
+        const reviewComment = forgejoComment(456, {
+            number: 22,
+            body: 'PR body',
+            head: { ref: 'feature/x' },
+            base: { ref: 'develop' },
+        });
+        const lookups = Object.assign(
+            Object.create(ChatWithKodyFromGitUseCase.prototype),
+            { logger: { log: jest.fn(), warn: jest.fn() } },
+        );
+        const call = (method: string, params: unknown) =>
+            lookups[method](params);
+
+        afterEach(() => {
+            // No lookup falls to the "Unsupported platform type" default.
+            expect(lookups.logger.warn).not.toHaveBeenCalled();
+        });
+
+        it('reads the PR number from an issue comment and a review comment', () => {
+            expect(call('getPullRequestNumber', issueComment)).toBe(21);
+            expect(call('getPullRequestNumber', reviewComment)).toBe(22);
+        });
+
+        it('reads the comment id', () => {
+            expect(call('getCommentId', issueComment)).toBe(123);
+            expect(call('getCommentId', reviewComment)).toBe(456);
+        });
+
+        it('reads the head ref', () => {
+            expect(call('getHeadRef', reviewComment)).toBe('feature/x');
+        });
+
+        it('reads the base ref', () => {
+            expect(call('getBaseRef', reviewComment)).toBe('develop');
+        });
+
+        it('reads the default branch', () => {
+            expect(call('getDefaultBranch', issueComment)).toBe('main');
+        });
+
+        it('reads the git user from the comment', () => {
+            expect(call('getGitUser', issueComment)).toEqual({
+                id: 7,
+                username: 'bob',
+            });
+        });
+
+        it('reads the PR description from the PR or the issue', () => {
+            expect(call('getPullRequestDescription', reviewComment)).toBe(
+                'PR body',
+            );
+            expect(call('getPullRequestDescription', issueComment)).toBe(
+                'Issue body',
+            );
+        });
     });
 });

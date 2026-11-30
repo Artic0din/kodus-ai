@@ -22,6 +22,7 @@ import {
     PullRequestsSchema,
 } from '@libs/platformData/infrastructure/adapters/repositories/schemas/pullRequests.model';
 import { PullRequestsRepository } from '@libs/platformData/infrastructure/adapters/repositories/pullRequests.repository';
+import { ImplementationStatus } from '@libs/platformData/domain/pullRequests/enums/implementationStatus.enum';
 import { resolveMongoTestGate } from '../mongo-test-uri';
 
 const { shouldSkip, mongoUri } = resolveMongoTestGate('kodus_test');
@@ -109,13 +110,31 @@ const { shouldSkip, mongoUri } = resolveMongoTestGate('kodus_test');
                 repository.recordKodyChangeRequest(ORG, 'repo-1', 1, {
                     requestedAt: T1,
                     commentIds: ['101', '102'],
-                    summaryCommentId: 'd-1',
+                    suggestionIds: ['s-101', 's-102'],
+                    findingComments: [
+                        { suggestionId: 's-101', commentId: '101' },
+                        { suggestionId: 's-102', commentId: '102' },
+                    ],
                 }),
+            ).resolves.toBe(true);
+            await expect(
+                repository.addKodyChangeRequestSummary(
+                    ORG,
+                    'repo-1',
+                    1,
+                    T1,
+                    'd-1',
+                ),
             ).resolves.toBe(true);
 
             expect(await stored(1)).toEqual({
                 requestedAt: T1,
                 commentIds: ['101', '102'],
+                suggestionIds: ['s-101', 's-102'],
+                findingComments: [
+                    { suggestionId: 's-101', commentId: '101' },
+                    { suggestionId: 's-102', commentId: '102' },
+                ],
                 summaryCommentIds: ['d-1'],
             });
             expect(await stored(1, OTHER_ORG)).toBeUndefined();
@@ -130,11 +149,73 @@ const { shouldSkip, mongoUri } = resolveMongoTestGate('kodus_test');
             ).toBeUndefined();
         });
 
+        it('returns only requested findings from the exact organization, repository and PR', async () => {
+            const suggestions = [
+                {
+                    id: 'shared-finding',
+                    comment: { id: 407 },
+                    implementationStatus: ImplementationStatus.IMPLEMENTED,
+                },
+                {
+                    id: 'ignored-finding',
+                    comment: { id: 408 },
+                    implementationStatus: ImplementationStatus.NOT_IMPLEMENTED,
+                },
+            ];
+            const files = [{ suggestions }];
+            await insertPr(101, {
+                files: [
+                    ...files,
+                    {
+                        suggestions: [
+                            {
+                                id: 'second-file-finding',
+                                comment: { id: 'provider-comment-2' },
+                                implementationStatus:
+                                    ImplementationStatus.PARTIALLY_IMPLEMENTED,
+                            },
+                        ],
+                    },
+                ],
+            });
+            await insertPr(102, { files });
+            await insertPr(101, {
+                files,
+                repository: { id: 'repo-2', name: 'web' },
+            });
+            await insertPr(101, { files, organizationId: OTHER_ORG });
+
+            const findings = await repository.findKodyChangeRequestFindings(
+                ORG,
+                'repo-1',
+                101,
+                ['shared-finding', 'second-file-finding', 'missing-finding'],
+            );
+            expect(findings).toHaveLength(2);
+            expect(findings).toEqual(
+                expect.arrayContaining([
+                    {
+                        suggestionId: 'shared-finding',
+                        commentId: '407',
+                        implementationStatus: ImplementationStatus.IMPLEMENTED,
+                    },
+                    {
+                        suggestionId: 'second-file-finding',
+                        commentId: 'provider-comment-2',
+                        implementationStatus:
+                            ImplementationStatus.PARTIALLY_IMPLEMENTED,
+                    },
+                ]),
+            );
+        });
+
         it('answers false for a PR it has no record of', async () => {
             await expect(
                 repository.recordKodyChangeRequest(ORG, 'repo-1', 999, {
                     requestedAt: T1,
                     commentIds: ['1'],
+                    suggestionIds: ['s-1'],
+                    findingComments: [{ suggestionId: 's-1', commentId: '1' }],
                 }),
             ).resolves.toBe(false);
         });
@@ -143,23 +224,52 @@ const { shouldSkip, mongoUri } = resolveMongoTestGate('kodus_test');
             await repository.recordKodyChangeRequest(ORG, 'repo-1', 1, {
                 requestedAt: T2,
                 commentIds: ['102', '103'],
+                suggestionIds: ['s-102', 's-103'],
+                findingComments: [
+                    { suggestionId: 's-102', commentId: '102' },
+                    { suggestionId: 's-103', commentId: '103' },
+                ],
             });
 
             expect(await stored(1)).toEqual({
                 requestedAt: T2,
                 commentIds: ['101', '102', '103'],
+                suggestionIds: ['s-101', 's-102', 's-103'],
+                findingComments: [
+                    { suggestionId: 's-101', commentId: '101' },
+                    { suggestionId: 's-102', commentId: '102' },
+                    { suggestionId: 's-103', commentId: '103' },
+                ],
                 summaryCommentIds: ['d-1'],
             });
+        });
+
+        it('adds no summary to a request replaced since it was made', async () => {
+            await expect(
+                repository.addKodyChangeRequestSummary(
+                    ORG,
+                    'repo-1',
+                    1,
+                    T1,
+                    'd-stale',
+                ),
+            ).resolves.toBe(false);
+
+            expect((await stored(1))?.summaryCommentIds).toEqual(['d-1']);
         });
 
         it('lists the open PRs of the organization that carry a request', async () => {
             await repository.recordKodyChangeRequest(ORG, 'repo-1', 3, {
                 requestedAt: T1,
                 commentIds: ['301'],
+                suggestionIds: ['s-301'],
+                findingComments: [{ suggestionId: 's-301', commentId: '301' }],
             });
             await repository.recordKodyChangeRequest(OTHER_ORG, 'repo-1', 1, {
                 requestedAt: T1,
                 commentIds: ['901'],
+                suggestionIds: ['s-901'],
+                findingComments: [{ suggestionId: 's-901', commentId: '901' }],
             });
 
             // PR 2 has no request, PR 3 is closed.
@@ -175,6 +285,12 @@ const { shouldSkip, mongoUri } = resolveMongoTestGate('kodus_test');
                 kodyChangeRequest: {
                     requestedAt: T2,
                     commentIds: ['101', '102', '103'],
+                    suggestionIds: ['s-101', 's-102', 's-103'],
+                    findingComments: [
+                        { suggestionId: 's-101', commentId: '101' },
+                        { suggestionId: 's-102', commentId: '102' },
+                        { suggestionId: 's-103', commentId: '103' },
+                    ],
                     summaryCommentIds: ['d-1'],
                 },
             });

@@ -138,7 +138,6 @@ jobs:
                   EOF
 
             - name: Enable pgvector extension
-              if: github.event.pull_request.head.repo.fork == false
               run: |
                   source .env
                   docker exec -e PGPASSWORD="$API_PG_DB_PASSWORD" postgres \
@@ -146,7 +145,6 @@ jobs:
                     -c "CREATE EXTENSION IF NOT EXISTS vector;"
 
             - name: Run migrations
-              if: github.event.pull_request.head.repo.fork == false
               # Mongo lives on the docker network (db_mongodb), unreachable from
               # this host step — skip the Mongo migrations here (their modules are
               # covered by mongo-migrations.integration.spec). Postgres migrations
@@ -181,7 +179,12 @@ jobs:
                   enc() { node -e 'process.stdout.write(encodeURIComponent(process.argv[1]))' "$1"; }
                   # --json/--outputFile feed the quality signal. No `--` before them:
                   # pnpm forwards it to jest, which reads what follows as path patterns.
+                  # TEST_PGBOUNCER_PORT: the lock and event-bridge integration
+                  # specs also run through PgBouncer in transaction mode
+                  # (docker-compose.test.yml db_pgbouncer, published on 6432),
+                  # and refuse to run in CI without it.
                   API_NODE_ENV=test \
+                  TEST_PGBOUNCER_PORT=6432 \
                   TEST_MONGODB_URI="mongodb://$(enc "$MG_USER"):$(enc "$MG_PASS")@localhost:27017/kodus_test_integration?authSource=admin" \
                   pnpm run test --json --outputFile=/tmp/jest-results.json
 

@@ -9,13 +9,18 @@ import {
     type UserContext,
 } from './user-context.service.js';
 import type { CentralizedPrMetadata } from '../types/config.js';
+import { ApiError } from '../types/errors.js';
 import type {
+    ApprovalPolicy,
     CodeReviewScope,
+    DefaultRiskRules,
     FormattedCodeReviewParameter,
     FormattedConfigLeaf,
     FormattedConfigLevel,
     FormattedConfigNode,
     LLMConfigStatus,
+    RiskRule,
+    SaveCodeReviewConfigParams,
     TestByokModelResult,
 } from '../types/review-settings.js';
 import { CommandError } from '../utils/command-errors.js';
@@ -180,6 +185,61 @@ function requireByok(status: LLMConfigStatus): string {
         );
     }
     return status.byok.providerId;
+}
+
+/**
+ * Whether an entry for a Kodus rule changes it, as the settings page decides:
+ * a name or instructions that differ from Kodus's, or file filters (Kodus's
+ * rules have none). A copy of Kodus's wording is not an edit.
+ */
+function changesKodusRule(base: RiskRule, entry: Partial<RiskRule>): boolean {
+    return (
+        (entry.name !== undefined && entry.name !== base.name) ||
+        (entry.instructions !== undefined &&
+            entry.instructions !== base.instructions) ||
+        !!entry.includedFiles?.length ||
+        !!entry.excludedFiles?.length
+    );
+}
+
+/**
+ * A `riskCriteria` value as the settings page stores it, so the output of
+ * `risk-rules --json` can be set back without freezing Kodus's wording: an
+ * entry for a Kodus rule keeps only what differs from Kodus's version, and
+ * is dropped when it changes nothing. `source` is output only; team rules
+ * are kept as given.
+ */
+function storedRiskCriteria(value: unknown[], defaults: RiskRule[]) {
+    const byId = new Map(defaults.map((rule) => [rule.id, rule]));
+    return value.flatMap((item) => {
+        const raw = item as Record<string, unknown>;
+        // As the API stores it: a padded id still names the Kodus rule.
+        const entry =
+            typeof raw.id === 'string' ? { ...raw, id: raw.id.trim() } : raw;
+        const base = byId.get(entry.id as string);
+        const kept = Object.fromEntries(
+            Object.entries(entry).filter(([key, field]) => {
+                if (key === 'source') {
+                    return false;
+                }
+                if (base && (key === 'name' || key === 'instructions')) {
+                    return field !== base[key];
+                }
+                if (
+                    base &&
+                    (key === 'includedFiles' || key === 'excludedFiles')
+                ) {
+                    return !Array.isArray(field) || field.length > 0;
+                }
+                return true;
+            }),
+        );
+        const unchanged =
+            !!base &&
+            kept.enabled === true &&
+            Object.keys(kept).every((key) => key === 'id' || key === 'enabled');
+        return unchanged ? [] : [kept];
+    });
 }
 
 class ReviewSettingsService {
@@ -398,6 +458,10 @@ class ReviewSettingsService {
         ctx: UserContext,
         scope: SettingsScope,
         configValue: Record<string, unknown>,
+        options: Pick<
+            SaveCodeReviewConfigParams,
+            'inheritFields' | 'expectedConfigId'
+        > = {},
     ) {
         return api.config.saveCodeReviewConfig(ctx.accessToken, {
             teamId: ctx.teamId,
@@ -408,6 +472,281 @@ class ReviewSettingsService {
                 scope.level === 'directory' && !scope.directoryId
                     ? [scope.directoryPath as string]
                     : undefined,
+            ...options,
+        });
+    }
+
+    private async readApprovalPolicies(
+        ctx: UserContext,
+        target: SettingsTarget,
+    ) {
+        const scope = await this.resolveScope(ctx, target);
+        const parameter = await api.config.getFormattedCodeReviewParameter(
+            ctx.accessToken,
+            ctx.teamId,
+            {},
+        );
+        const { configs } = this.scopeConfigs(parameter, scope);
+        const leaf = readLeaf(configs, 'approvalPolicies');
+        if (
+            !Array.isArray(leaf?.value) ||
+            leaf.value.some(
+                (policy) =>
+                    !policy ||
+                    typeof policy.id !== 'string' ||
+                    typeof policy.name !== 'string' ||
+                    typeof policy.enabled !== 'boolean',
+            )
+        ) {
+            throw new CommandError(
+                'API_REQUEST_FAILED',
+                'Could not read approval policies for this scope.',
+            );
+        }
+        const policies = leaf.value as ApprovalPolicy[];
+        return {
+            scope,
+            policies,
+            level: leaf?.level ?? 'default',
+            configId: parameter?.uuid,
+            leaf,
+        } as const;
+    }
+
+    async listApprovalPolicies(target: SettingsTarget) {
+        const ctx = await this.context(target);
+        const { scope, policies, level } = await this.readApprovalPolicies(
+            ctx,
+            target,
+        );
+        return { scope, policies, level };
+    }
+
+    async setApprovalPolicyEnabled(
+        target: SettingsTarget,
+        policyId: string,
+        enabled: boolean,
+    ) {
+        const ctx = await this.context(target);
+        const { scope, policies, configId, leaf } =
+            await this.readApprovalPolicies(ctx, target);
+        const policy = policies.find((entry) => entry.id === policyId);
+        if (!policy) {
+            throw new CommandError(
+                'INVALID_INPUT',
+                `Approval policy '${policyId}' was not found at this scope.`,
+            );
+        }
+        if (policy.enabled === enabled) {
+            return { scope, policy, changed: false };
+        }
+        if (this.fileOverride(leaf, scope)) {
+            throw new CommandError(
+                'INVALID_INPUT',
+                'This scope uses approval policies from kodus-config.yml. Edit the policy in that file.',
+            );
+        }
+        if (!configId) {
+            throw new CommandError(
+                'API_REQUEST_FAILED',
+                'The active configuration could not be verified. Reload it and try again.',
+            );
+        }
+
+        const next = { ...policy, enabled };
+        const saved = await this.save(
+            ctx,
+            scope,
+            {
+                approvalPolicies: policies.map((entry) =>
+                    entry.id === policyId ? next : entry,
+                ),
+            },
+            { expectedConfigId: configId },
+        );
+        if (isCentralizedPr(saved)) {
+            return { scope, policy: next, changed: true, centralized: saved };
+        }
+        const confirmed = (
+            await this.readApprovalPolicies(ctx, target)
+        ).policies.find((entry) => entry.id === policyId);
+        if (!confirmed || confirmed.enabled !== enabled) {
+            const reason = confirmed
+                ? `is still ${confirmed.enabled ? 'enabled' : 'disabled'}`
+                : 'could not be found after saving';
+            throw new CommandError(
+                'API_REQUEST_FAILED',
+                `Approval policy '${policyId}' ${reason}. Check the plan and the active configuration.`,
+            );
+        }
+        return { scope, policy: confirmed, changed: true };
+    }
+
+    async previewApproval(
+        target: Pick<SettingsTarget, 'repository' | 'team'>,
+        input: {
+            prNumber: number;
+            rawPolicies?: string;
+            assumeClean?: boolean;
+            assumeEnabled?: boolean;
+        },
+    ) {
+        if (!Number.isSafeInteger(input.prNumber) || input.prNumber < 1) {
+            throw new CommandError(
+                'INVALID_INPUT',
+                'Enter a positive PR number.',
+            );
+        }
+        const policies =
+            input.rawPolicies === undefined
+                ? undefined
+                : (parseReviewSettingValue(
+                      resolveReviewSetting('approvalPolicies'),
+                      input.rawPolicies,
+                  ) as unknown[]);
+        const ctx = await this.context(target);
+        const scope = await this.resolveScope(ctx, target);
+        if (!scope.repositoryId) {
+            throw new CommandError(
+                'INVALID_INPUT',
+                'Approval preview needs a repository.',
+            );
+        }
+        return api.config.previewPrApproval(ctx.accessToken, {
+            teamId: ctx.teamId,
+            repositoryId: scope.repositoryId,
+            prNumber: input.prNumber,
+            policies,
+            assumeClean: input.assumeClean,
+            assumeEnabled: input.assumeEnabled,
+        });
+    }
+
+    /** Kodus's risk rules, or null from an API older than them (404). */
+    private async defaultRiskRules(
+        ctx: UserContext,
+    ): Promise<DefaultRiskRules | null> {
+        return api.config
+            .getDefaultRiskCriteria(ctx.accessToken)
+            .catch((error: unknown) => {
+                if (error instanceof ApiError && error.statusCode === 404) {
+                    return null;
+                }
+                throw error;
+            });
+    }
+
+    /**
+     * The risk rules a review applies at this scope: Kodus's rules with the
+     * scope's changes applied by id, then the team's own rules. `active` is
+     * whether risk assessment runs here at all.
+     */
+    async riskRules(target: SettingsTarget): Promise<{
+        active: boolean;
+        rules: Array<RiskRule & { source: 'kodus' | 'edited' | 'team' }>;
+    }> {
+        const ctx = await this.context(target);
+        const scope = await this.resolveScope(ctx, target);
+        const [defaultRules, { configs }] = await Promise.all([
+            this.defaultRiskRules(ctx),
+            this.loadScopeConfigs(ctx, scope),
+        ]);
+        if (!defaultRules) {
+            throw new CommandError(
+                'API_REQUEST_FAILED',
+                'Risk rules need a newer Kodus API.',
+            );
+        }
+        const { criteria: defaults, retiredIds } = defaultRules;
+        const stored = readLeaf(configs, 'riskCriteria')?.value;
+        if (!Array.isArray(stored)) {
+            throw new CommandError(
+                'API_REQUEST_FAILED',
+                'Could not read risk rules for this scope.',
+            );
+        }
+        const rules = stored as Array<Partial<RiskRule> & { id: string }>;
+        const byId = new Map(rules.map((rule) => [rule.id, rule]));
+        const defaultIds = new Set(defaults.map((rule) => rule.id));
+        const retiredIdSet = new Set(retiredIds);
+        return {
+            active: readLeaf(configs, 'riskAssessmentActive')?.value === true,
+            rules: [
+                ...defaults.map((base) => {
+                    const override = byId.get(base.id);
+                    const changes = Object.fromEntries(
+                        Object.entries(override ?? {}).filter(
+                            ([, value]) => value !== undefined,
+                        ),
+                    );
+                    return {
+                        ...base,
+                        ...changes,
+                        source:
+                            override && changesKodusRule(base, override)
+                                ? ('edited' as const)
+                                : ('kodus' as const),
+                    };
+                }),
+                // As the assessment resolves them: an override of a retired
+                // rule, or one without a name that matches no Kodus rule, is
+                // dropped.
+                ...rules
+                    .filter(
+                        (rule): rule is RiskRule =>
+                            !defaultIds.has(rule.id) &&
+                            !retiredIdSet.has(rule.id) &&
+                            !!rule.name &&
+                            !!rule.instructions,
+                    )
+                    .map((rule) => ({ ...rule, source: 'team' as const })),
+            ],
+        };
+    }
+
+    async previewRisk(
+        target: SettingsTarget,
+        prNumber: number,
+        rawCriteria?: string,
+    ) {
+        if (!Number.isSafeInteger(prNumber) || prNumber < 1) {
+            throw new CommandError(
+                'INVALID_INPUT',
+                'Enter a positive PR number.',
+            );
+        }
+        if (target.repository === 'global') {
+            throw new CommandError(
+                'INVALID_INPUT',
+                'Risk preview needs a repository.',
+            );
+        }
+        const criteriaOverride =
+            rawCriteria === undefined
+                ? undefined
+                : parseReviewSettingValue(
+                      resolveReviewSetting('riskCriteria'),
+                      rawCriteria,
+                  );
+        const ctx = await this.context(target);
+        const scope = await this.resolveScope(ctx, target);
+        const criteria =
+            criteriaOverride ??
+            readLeaf(
+                (await this.loadScopeConfigs(ctx, scope)).configs,
+                'riskCriteria',
+            )?.value;
+        if (!Array.isArray(criteria)) {
+            throw new CommandError(
+                'API_REQUEST_FAILED',
+                'Could not read risk criteria for this scope. Pass --criteria to preview an explicit list.',
+            );
+        }
+        return api.config.previewPrRisk(ctx.accessToken, {
+            teamId: ctx.teamId,
+            repositoryId: scope.repositoryId!,
+            prNumber,
+            criteria,
         });
     }
 
@@ -432,11 +771,19 @@ class ReviewSettingsService {
         rawValue: string,
     ): Promise<SettingsMutationResult> {
         const setting = resolveReviewSetting(key);
-        const value = parseReviewSettingValue(setting, rawValue);
+        const parsed = parseReviewSettingValue(setting, rawValue);
         const ctx = await this.context(target);
         const scope = await this.resolveScope(ctx, target, {
             createDirectory: target.createDirectory,
         });
+        // An API without Kodus's rules has none to compare against.
+        const value =
+            setting.key === 'riskCriteria'
+                ? storedRiskCriteria(
+                      parsed as unknown[],
+                      (await this.defaultRiskRules(ctx))?.criteria ?? [],
+                  )
+                : parsed;
 
         const { configs } =
             scope.level === 'directory' && !scope.directoryId
@@ -483,9 +830,8 @@ class ReviewSettingsService {
     }
 
     /**
-     * Drops this scope's override so the value inherits again. Same as the
-     * settings page's revert: save the parent's value, and the API stores
-     * only what differs from the parent.
+     * Restore inheritance with explicit API metadata for risk and approval
+     * settings, or by saving the parent value for older settings.
      */
     async unset(
         target: SettingsTarget,
@@ -511,7 +857,13 @@ class ReviewSettingsService {
             };
         }
 
-        if (leaf.overriddenValue === undefined) {
+        if (setting.inheritField && scope.level === 'global') {
+            throw new CommandError(
+                'INVALID_INPUT',
+                `'${setting.key}' supports inheritance at repository and directory scope. Set the global value explicitly instead.`,
+            );
+        }
+        if (!setting.inheritField && leaf.overriddenValue === undefined) {
             throw new CommandError(
                 'INVALID_INPUT',
                 `'${setting.key}' has no inherited value to go back to. Set it explicitly instead.`,
@@ -521,7 +873,10 @@ class ReviewSettingsService {
         const result = await this.save(
             ctx,
             scope,
-            buildConfigDelta(setting.key, leaf.overriddenValue),
+            setting.inheritField
+                ? {}
+                : buildConfigDelta(setting.key, leaf.overriddenValue),
+            setting.inheritField ? { inheritFields: [setting.key] } : undefined,
         );
 
         // Same check as set: on a plan below Teams the API answers success

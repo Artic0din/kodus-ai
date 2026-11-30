@@ -40,6 +40,8 @@ describe('OrganizationParametersController.deleteByokConfig — v2 { modelId } r
             undefined as any, // getCockpitMetricsVisibilityUseCase
             undefined as any, // ignoreBotsUseCase
             undefined as any, // updateAutoLicenseAllowedUsersUseCase
+            undefined as any, // getFixedEgressIpUseCase
+            undefined as any, // setFixedEgressIpUseCase
             request as any,
         );
     }
@@ -76,12 +78,29 @@ describe('OrganizationParametersController — chatgpt_plan_auth is not a generi
     function build() {
         const createOrUpdate = { execute: jest.fn().mockResolvedValue(true) };
         const findByKey = { execute: jest.fn().mockResolvedValue(null) };
-        const controller = new (OrganizationParametersController as any)(
-            createOrUpdate,
-            findByKey,
-            ...Array(13).fill(undefined),
-            { user: { organization: { uuid: 'org-1' } } },
-        ) as OrganizationParametersController;
+        type Dependencies = ConstructorParameters<
+            typeof OrganizationParametersController
+        >;
+        const controller = new OrganizationParametersController(
+            createOrUpdate as unknown as Dependencies[0],
+            findByKey as unknown as Dependencies[1],
+            undefined!, // getModelsByProviderUseCase
+            undefined!, // getModelCapabilitiesUseCase
+            undefined!, // providerService
+            undefined!, // deleteByokConfigUseCase
+            undefined!, // getLLMConfigStatusUseCase
+            undefined!, // getByokProvidersUseCase
+            undefined!, // testByokConnectionUseCase
+            undefined!, // testByokModelUseCase
+            undefined!, // listModelOverridesUseCase
+            undefined!, // clearModelOverridesUseCase
+            undefined!, // getCockpitMetricsVisibilityUseCase
+            undefined!, // ignoreBotsUseCase
+            undefined!, // updateAutoLicenseAllowedUsersUseCase
+            undefined!, // getFixedEgressIpUseCase
+            undefined!, // setFixedEgressIpUseCase
+            { user: { organization: { uuid: 'org-1' } } } as Dependencies[17],
+        );
         return { controller, createOrUpdate, findByKey };
     }
 

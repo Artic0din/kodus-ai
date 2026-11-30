@@ -1,6 +1,43 @@
 import { SecurityScanRepository } from './security-scan.repository';
 
 describe('SecurityScanRepository', () => {
+    it('loads coverage only for the active scan model', async () => {
+        const modelName = 'openai:gpt-5';
+        const entry = {
+            filePath: 'src/controller.ts',
+            vulnerabilityClass: 'authz',
+            blob: 'blob1',
+            evidence: [],
+            modelName,
+        };
+        const find = jest.fn(() => ({
+            lean: () => ({ exec: async () => [entry] }),
+        }));
+        type Models = ConstructorParameters<typeof SecurityScanRepository>;
+        const repository = new SecurityScanRepository(
+            {} as Models[0],
+            { find } as unknown as Models[1],
+        );
+
+        const coverage = await repository.findCoverage(
+            'org-1',
+            { platform: 'GITHUB', host: 'github.com', id: 'repo-1' },
+            modelName,
+        );
+
+        expect(find).toHaveBeenCalledWith(
+            {
+                organizationId: 'org-1',
+                'repository.platform': 'GITHUB',
+                'repository.host': 'github.com',
+                'repository.id': 'repo-1',
+                modelName,
+            },
+            expect.objectContaining({ modelName: 1 }),
+        );
+        expect(coverage).toEqual([expect.objectContaining(entry)]);
+    });
+
     it('returns the stored document id as the scan uuid', async () => {
         const doc = {
             _doc: {
@@ -241,6 +278,17 @@ describe('SecurityScanRepository.recordUnit', () => {
         const [, update] = updateOne.mock.calls[0] as unknown as [any, any];
         expect(update.$pull).toEqual({ progress: { unitId: 'u1' } });
         expect(update.$push).toBeUndefined();
+    });
+
+    it('says when nothing matched: the scan is no longer running', async () => {
+        const repository = new SecurityScanRepository({ updateOne: updateOneReturning(0, 0) } as any);
+        await expect(repository.recordUnit('scan-1', progress, {}, reported, 'job-1')).resolves.toBe(false);
+
+        const pending = new SecurityScanRepository({ updateOne: updateOneReturning(0) } as any);
+        await expect(pending.recordUnit('scan-1', { ...progress, state: 'pending' }, {})).resolves.toBe(false);
+
+        const appended = new SecurityScanRepository({ updateOne: updateOneReturning(1) } as any);
+        await expect(appended.recordUnit('scan-1', progress, {})).resolves.toBe(true);
     });
 
     it('raises the committed spend field by field, only while the job runs the scan', async () => {

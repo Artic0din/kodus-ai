@@ -225,7 +225,8 @@ export class ExecuteCliReviewUseCase implements IUseCase {
             // asked for, else the review mode in settings; a --fast review
             // runs fast only. A trial review never runs heavy, and heavy runs
             // on Teams and Enterprise only: elsewhere the review runs Balanced
-            // and says why.
+            // and says why. The CLI has no Ultra: a team set to Ultra gets
+            // the heavy review each of its models runs.
             const heavyAsked =
                 !isTrialMode &&
                 isHeavyReview(
@@ -234,7 +235,9 @@ export class ExecuteCliReviewUseCase implements IUseCase {
                         : input.config?.balanced
                           ? 'balanced'
                           : undefined,
-                    effectiveConfig?.reviewMode,
+                    effectiveConfig?.reviewMode === 'ultra'
+                        ? 'heavy'
+                        : effectiveConfig?.reviewMode,
                 );
             const heavy =
                 heavyAsked &&
@@ -594,7 +597,10 @@ export class ExecuteCliReviewUseCase implements IUseCase {
                     ParametersKey.CODE_REVIEW_CONFIG,
                     organizationAndTeamData,
                 ),
-                this.kodyRulesService.findByOrganizationId(
+                // Deleted rules never apply and do not count toward the plan's
+                // active cap, so the review does not load them (as in
+                // codeBaseConfig).
+                this.kodyRulesService.findLiveRulesByOrganizationId(
                     organizationAndTeamData.organizationId,
                 ),
             ]);
@@ -779,13 +785,13 @@ export class ExecuteCliReviewUseCase implements IUseCase {
      * trailing slashes, and .git suffix.
      */
     private normalizeGitUrl(url: string): string {
-        return url
-            .trim()
-            .toLowerCase()
-            .replace(/^(?:https?:\/\/|git@|ssh:\/\/)/, '')
-            .replace(/:(?!\/)/, '/')
-            .replace(/\.git$/, '')
-            .replace(/\/+$/, '');
+        return this.stripGitSuffix(
+            url
+                .trim()
+                .toLowerCase()
+                .replace(/^(?:https?:\/\/|git@|ssh:\/\/)/, '')
+                .replace(/:(?!\/)/, '/'),
+        );
     }
 
     /**
@@ -793,13 +799,19 @@ export class ExecuteCliReviewUseCase implements IUseCase {
      * Handles HTTPS and SSH formats.
      */
     private extractRepoNameFromRemote(remote: string): string | null {
-        // Strip trailing .git and slashes, then split by / or : to get last segment
-        const normalized = remote.replace(/\.git$/, '').replace(/\/+$/, '');
+        const normalized = this.stripGitSuffix(remote);
         const parts = normalized.split(/[/:]/).filter(Boolean);
         if (parts.length >= 2) {
             return parts[parts.length - 1];
         }
         return null;
+    }
+
+    private stripGitSuffix(remote: string): string {
+        let end = remote.length;
+        while (end > 0 && remote[end - 1] === '/') end--;
+        const path = remote.slice(0, end);
+        return path.endsWith('.git') ? path.slice(0, -4) : path;
     }
 
     private normalizeCliConfig(

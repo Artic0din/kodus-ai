@@ -37,7 +37,9 @@ export type ImplicitReplySilence =
     | 'terminal_closure'
     | 'bot_cap'
     | 'thread_cap'
+    | 'disabled'
     | 'plan_blocked'
+    | 'license_unavailable'
     | 'classified_no'
     | 'classifier_error';
 

@@ -1,4 +1,5 @@
 import { prRiskDescriptionKey } from './risk-configuration';
+import { publicName } from '../public-name';
 
 /** A risk judgment belongs to one repository, PR, diff and configuration. */
 export interface RiskSnapshot {
@@ -22,6 +23,8 @@ export type RiskAssessmentResult =
           reason: string;
           snapshot: RiskSnapshot;
           areaMapVersion?: string;
+          /** The risk rules the change fell under; names come from config. */
+          rules?: Array<{ id: string; name: string }>;
       }
     | {
           status: 'unavailable';
@@ -86,28 +89,63 @@ export function matchesRiskSnapshot(
     );
 }
 
+interface CurrentRiskSnapshot {
+    headSha: string | undefined;
+    baseSha: string | undefined;
+    description: { title?: string; body?: string } | undefined;
+}
+
+/** Compare the PR fields available to a consumer after the assessment runs. */
+export function riskSnapshotMismatch(
+    risk: RiskAssessmentResult | undefined,
+    current: CurrentRiskSnapshot,
+): string | undefined {
+    if (
+        risk?.status !== 'assessed' ||
+        !current.headSha ||
+        risk.snapshot?.headSha !== current.headSha
+    ) {
+        return 'Risk assessment is unavailable for the current PR head.';
+    }
+    if (!current.baseSha?.trim() || risk.snapshot.baseSha !== current.baseSha)
+        return 'Risk assessment is unavailable for the current PR base.';
+    if (!current.description || !risk.snapshot.descriptionKey)
+        return 'Risk assessment is unavailable for the current PR context.';
+    if (
+        risk.snapshot.descriptionKey !==
+        prRiskDescriptionKey(current.description)
+    )
+        return 'The PR title or description changed after risk assessment.';
+    return undefined;
+}
+
+/**
+ * Names the rules that held the PR, so the team knows what to change; never
+ * the model's rationale (#2400).
+ */
+function riskFoundReason(risk: RiskAssessmentResult | undefined): string {
+    const names =
+        risk?.status === 'assessed'
+            ? [...new Set((risk.rules ?? []).map((rule) => rule.name))]
+            : [];
+    return names.length
+        ? `Risk rule${names.length > 1 ? 's' : ''}: ${names.map(publicName).join(', ')}.`
+        : 'Risk was identified in this PR.';
+}
+
 /** Approval is a consumer: enabling risk makes a verified no-risk result mandatory. */
 export function riskApprovalVeto(
     riskEnabled: boolean,
     risk: RiskAssessmentResult | undefined,
-    currentHeadSha: string,
-    currentDescription?: { title?: string; body?: string },
+    current: CurrentRiskSnapshot,
 ): string | undefined {
     if (!riskEnabled) return undefined;
-    if (
-        risk?.status !== 'assessed' ||
-        !currentHeadSha ||
-        risk.snapshot.headSha !== currentHeadSha
-    ) {
-        return 'Risk assessment is unavailable for the current PR head.';
-    }
-    if (currentDescription && !risk.snapshot.descriptionKey)
-        return 'Risk assessment is unavailable for the current PR context.';
-    if (
-        currentDescription &&
-        risk.snapshot.descriptionKey !==
-            prRiskDescriptionKey(currentDescription)
-    )
-        return 'The PR title or description changed after risk assessment.';
-    return risk.riskIdentified ? 'Risk was identified in this PR.' : undefined;
+    // Unavailable reasons are Kody's own text (at most a quoted file path),
+    // never model or provider prose; without one every hold reads like an outage.
+    if (risk?.status === 'unavailable')
+        return `Risk assessment is unavailable: ${risk.reason}`;
+    return (
+        riskSnapshotMismatch(risk, current) ??
+        (hasConfirmedRisk(risk) ? riskFoundReason(risk) : undefined)
+    );
 }

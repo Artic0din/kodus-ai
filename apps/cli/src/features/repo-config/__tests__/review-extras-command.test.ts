@@ -45,6 +45,7 @@ vi.mock('../../../services/custom-agents.service.js', () => ({
 
 vi.mock('../../../services/review-settings.service.js', () => ({
     reviewSettingsService: {
+        setApprovalPolicyEnabled: vi.fn(),
         resolveRepositoryReference: vi.fn(async (ref: string) =>
             ref === '.' ? 'kodustech/kodus-ai' : ref,
         ),
@@ -72,8 +73,10 @@ import { customAgentsService } from '../../../services/custom-agents.service.js'
 import { reviewLanguageService } from '../../../services/review-language.service.js';
 import { reviewMessagesService } from '../../../services/review-messages.service.js';
 import { exitWithCode } from '../../../utils/cli-exit.js';
-import { cliError } from '../../../utils/logger.js';
+import { reviewSettingsService } from '../../../services/review-settings.service.js';
+import { cliError, cliInfo } from '../../../utils/logger.js';
 import { registerRemoteRepositoryConfig } from '../command.js';
+import { toggleApprovalAction } from '../review-settings-actions.js';
 
 function program(): Command {
     const root = new Command('kodus').exitOverride();
@@ -93,6 +96,22 @@ const scope = {
     repositoryId: 'r1',
     repositoryName: 'o/r',
 };
+
+it('reports a proposed approval change as pending', async () => {
+    const prUrl = 'https://github.com/o/config/pull/12';
+    vi.mocked(reviewSettingsService.setApprovalPolicyEnabled).mockResolvedValue({
+        scope,
+        changed: true,
+        centralized: { prUrl },
+    } as Awaited<ReturnType<typeof reviewSettingsService.setApprovalPolicyEnabled>>);
+
+    await toggleApprovalAction('o/r', 'approve-on-green', true, {});
+
+    expect(cliInfo).toHaveBeenCalledWith(
+        expect.stringMatching(/approve-on-green.*pending/i),
+    );
+    expect(cliInfo).toHaveBeenCalledWith(`Pull request: ${prUrl}`);
+});
 
 describe('config remote messages | language | skills', () => {
     beforeEach(() => {

@@ -1,4 +1,5 @@
 import { createLogger } from '@libs/core/log/logger';
+import { reviewCommandAccess } from '@libs/platform/application/services/commenter-access';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import {
@@ -18,10 +19,13 @@ import {
     isReviewCommand,
     parseReviewDirective,
     requestedReviewModeOf,
-    parseCustomAgentCommand
+    parseCustomAgentCommand,
 } from '@libs/common/utils/codeManagement/codeCommentMarkers';
 import { isNewThreadReply } from '@libs/common/utils/codeManagement/threadReply';
-import { getMappedPlatform } from '@libs/common/utils/webhooks';
+import {
+    bitbucketWebhookSource,
+    getMappedPlatform,
+} from '@libs/common/utils/webhooks';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { PullRequestClosedEvent } from '@libs/core/domain/events/pull-request-closed.event';
 import { EnqueueCodeReviewJobUseCase } from '@libs/core/workflow/application/use-cases/enqueue-code-review-job.use-case';
@@ -42,6 +46,17 @@ import {
     PULL_REQUESTS_SERVICE_TOKEN,
 } from '@libs/platformData/domain/pullRequests/contracts/pullRequests.service.contracts';
 import { CodeManagementService } from '../../adapters/services/codeManagement.service';
+
+/**
+ * The commit a merge produced. On Data Center `toRef.latestCommit` is the
+ * target tip before the merge, which a graph build can already contain while
+ * missing the merge itself, so it must not stand in for the merge commit.
+ */
+export function bitbucketMergeCommitSha(payload: any): string | undefined {
+    return payload?.isDataCenterEvent
+        ? payload?.pullrequest?.properties?.mergeCommit?.id
+        : payload?.pullrequest?.merge_commit?.hash;
+}
 
 /**
  * Handler for Bitbucket webhook events.
@@ -172,6 +187,7 @@ export class BitbucketPullRequestHandler implements IWebhookEventHandler {
         const context = await this.webhookContextService.getContext(
             PlatformType.BITBUCKET,
             String(repository.id),
+            bitbucketWebhookSource(payload),
         );
 
         // If no active automation found, complete the webhook processing immediately
@@ -193,7 +209,10 @@ export class BitbucketPullRequestHandler implements IWebhookEventHandler {
             const shouldTrigger = await this.shouldTriggerCodeReview(params);
 
             if (shouldTrigger) {
-                await this.savePullRequestUseCase.execute(params);
+                await this.savePullRequestUseCase.execute({
+                    ...params,
+                    organizationAndTeamData: context?.organizationAndTeamData,
+                });
 
                 const action =
                     mappedPlatform?.mapAction({ payload, event }) ?? event;
@@ -304,30 +323,39 @@ export class BitbucketPullRequestHandler implements IWebhookEventHandler {
                 }
             } else {
                 // For events that don't trigger code review, just save the state
-                const pullRequest =
-                    await this.savePullRequestUseCase.execute(params);
+                const pullRequest = await this.savePullRequestUseCase.execute({
+                    ...params,
+                    organizationAndTeamData: context?.organizationAndTeamData,
+                });
 
                 if (pullRequest && pullRequest.status === 'closed') {
-                    this.generateIssuesFromPrClosedUseCase.execute(params);
+                    this.generateIssuesFromPrClosedUseCase.execute({
+                        ...params,
+                        organizationAndTeamData:
+                            context?.organizationAndTeamData,
+                    });
 
                     // Durable sandbox invalidation via outbox (SBX-05).
                     const prKey = `${context.organizationAndTeamData.organizationId}:${repository.id}:${payload?.pullrequest?.id}`;
-                    await this.outboxRepository.create({
-                        jobId: undefined,
-                        exchange: 'sandbox.events',
-                        routingKey: SANDBOX_INVALIDATE_ROUTING_KEY,
-                        payload: {
-                            prKey,
-                            reason: 'pr_closed',
-                        } satisfies SandboxInvalidatePayload,
-                    }).catch((err) => {
-                        this.logger.warn({
-                            message: '[SBX-05] Failed to write sandbox invalidation outbox message',
-                            context: BitbucketPullRequestHandler.name,
-                            error: err instanceof Error ? err : undefined,
-                            metadata: { prKey },
+                    await this.outboxRepository
+                        .create({
+                            jobId: undefined,
+                            exchange: 'sandbox.events',
+                            routingKey: SANDBOX_INVALIDATE_ROUTING_KEY,
+                            payload: {
+                                prKey,
+                                reason: 'pr_closed',
+                            } satisfies SandboxInvalidatePayload,
+                        })
+                        .catch((err) => {
+                            this.logger.warn({
+                                message:
+                                    '[SBX-05] Failed to write sandbox invalidation outbox message',
+                                context: BitbucketPullRequestHandler.name,
+                                error: err instanceof Error ? err : undefined,
+                                metadata: { prKey },
+                            });
                         });
-                    });
 
                     // TODO(SBX-05): Bitbucket 'pullrequest:updated' events do not distinguish
                     // force-push from regular push — no force-push outbox write is added here.
@@ -382,11 +410,9 @@ export class BitbucketPullRequestHandler implements IWebhookEventHandler {
                                             repoName: repository.name,
                                             platform: PlatformType.BITBUCKET,
                                             baseBranch: baseRef,
-                                            newSha: isDataCenterEvent
-                                                ? payload?.pullrequest?.toRef
-                                                      ?.latestCommit
-                                                : payload?.pullrequest
-                                                      ?.merge_commit?.hash,
+                                            newSha: bitbucketMergeCommitSha(
+                                                payload,
+                                            ),
                                             organizationAndTeamData:
                                                 context.organizationAndTeamData,
                                         })
@@ -495,6 +521,7 @@ export class BitbucketPullRequestHandler implements IWebhookEventHandler {
         const context = await this.webhookContextService.getContext(
             PlatformType.BITBUCKET,
             String(repository.id),
+            bitbucketWebhookSource(payload),
         );
 
         try {
@@ -521,7 +548,6 @@ export class BitbucketPullRequestHandler implements IWebhookEventHandler {
             const customAgentSlug = parseCustomAgentCommand(comment.body);
 
             const isStartCommand =
-
                 isReviewCommand(comment.body) || !!customAgentSlug;
             const isForceCommand = isForceReviewCommand(comment.body);
 
@@ -544,13 +570,22 @@ export class BitbucketPullRequestHandler implements IWebhookEventHandler {
 
                 const updatedParams = {
                     ...params,
+                    organizationAndTeamData: context?.organizationAndTeamData,
                     payload: {
                         ...payload,
                         action: 'synchronize',
                         origin: isForceCommand ? 'command-force' : 'command',
                         triggerCommentId: comment?.id,
                         reviewDirective: parseReviewDirective(comment.body),
-                        requestedReviewMode: requestedReviewModeOf(comment.body),
+                        requestedReviewMode: requestedReviewModeOf(
+                            comment.body,
+                        ),
+                        requestedReviewModeAccess: await reviewCommandAccess(
+                            this.codeManagement,
+                            params,
+                            context?.organizationAndTeamData,
+                            requestedReviewModeOf(comment.body),
+                        ),
                         onlyCustomAgent: customAgentSlug,
                     },
                 };
@@ -626,6 +661,7 @@ export class BitbucketPullRequestHandler implements IWebhookEventHandler {
         const context = await this.webhookContextService.getContext(
             platformType,
             repoId,
+            bitbucketWebhookSource(payload),
         );
 
         const organizationAndTeamData = context?.organizationAndTeamData;

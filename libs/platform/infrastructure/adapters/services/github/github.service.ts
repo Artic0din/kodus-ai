@@ -1,4 +1,8 @@
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
+import { answeredThreadRootIds } from '@libs/common/utils/codeManagement/answered-review-threads';
+import { assertGitServerUrlAllowed } from '../git-server-url.guard';
+import { integrationGuardedFetch } from '@libs/llm/gateway-address-guard';
+import { webhookConfigsOfInstance } from '@libs/common/utils/webhooks/webhook-source-host';
 import type {
     ApprovalTeamMembership,
     ApprovalTeamMembershipParams,
@@ -9,6 +13,11 @@ import {
     Injectable,
     InternalServerErrorException,
 } from '@nestjs/common';
+import {
+    isIntegrationLinkRefusal,
+    logIntegrationLinkFailure,
+    toIntegrationLinkError,
+} from '../integration-link-error';
 import { is429Error } from '@libs/core/infrastructure/http/rate-limit-retry';
 import { extractDiffHunks } from './extract-diff-hunks';
 import { ConfigService } from '@nestjs/config';
@@ -204,6 +213,17 @@ interface GitHubInstallationData {
 /** A compare response lists at most this many files, with no way to page. */
 const GITHUB_COMPARE_MAX_FILES = 300;
 
+/** Who opened a PR in this many days counts as a recent PR author. */
+const PULL_REQUEST_AUTHORS_WINDOW_DAYS = 60;
+
+/**
+ * Repositories whose PR list is walked at the same time. GitHub's secondary
+ * rate limit forbids more than 100 concurrent requests per token, and the
+ * client fails fast on it, so an organization with hundreds of repositories
+ * must not list them all at once.
+ */
+const PULL_REQUEST_AUTHORS_REPO_CONCURRENCY = 10;
+
 /** GitHub said the App installation is uninstalled or suspended. */
 export class InstallationUnavailableError extends Error {}
 
@@ -357,10 +377,15 @@ export class GithubService
             }) as unknown as Octokit;
         }
 
+        // A GHES host is the org's: every connection to it is judged by what
+        // it resolves to then (gateway-address-guard.ts).
         return new this.enterpriseOctokit({
             auth: params.auth,
             ...(baseUrl && { baseUrl }),
-            request: { retries: params.retries ?? 0 },
+            request: {
+                retries: params.retries ?? 0,
+                fetch: integrationGuardedFetch(undefined, 'Git server'),
+            },
             ...(params.retry && { retry: params.retry }),
             throttle: throttleConfig,
         }) as unknown as Octokit;
@@ -590,23 +615,25 @@ export class GithubService
 
             return res;
         } catch (err) {
-            // Named fields only: params carries the PAT and GitHub's
-            // authorization code and state.
-            this.logger.error({
-                message:
-                    'Failed to list repositories when creating integration',
+            // An App link words and logs its own failures, with the step it
+            // reached; mapping again would turn its faults into refusals.
+            if (params?.authMode === AuthMode.OAUTH) {
+                throw err;
+            }
+            const linkError = toIntegrationLinkError(err, 'GitHub');
+            logIntegrationLinkFailure(this.logger, {
+                provider: 'GitHub',
                 context: GithubService.name,
-                serviceName: GithubService.name,
-                error: err,
+                err,
+                linkError,
+                // Named fields only: params carries the PAT.
                 metadata: {
                     organizationAndTeamData: params?.organizationAndTeamData,
                     authMode: params?.authMode,
                     host: params?.host,
-                    // Never `code` itself: it may be GitHub's OAuth code.
-                    hasInstallationId: isInstallationId(params?.code),
                 },
             });
-            throw new BadRequestException(err);
+            throw linkError;
         }
     }
 
@@ -883,29 +910,32 @@ export class GithubService
                 status: CreateAuthIntegrationStatus.SUCCESS,
             };
         } catch (err) {
-            const metadata = installationLinkLogMetadata(params, progress);
-            if (err instanceof BadRequestException) {
-                // An expected refusal (state, access, another org's link):
-                // the reason is the message the user sees.
+            const metadata = {
+                ...installationLinkLogMetadata(params, progress),
+                githubStatus: err?.status,
+            };
+            // The user gives no token here: a 401 is GitHub refusing the
+            // App's own credentials.
+            const linkError = toIntegrationLinkError(err, 'GitHub', {
+                kodusCredentials: true,
+            });
+            if (isIntegrationLinkRefusal(linkError)) {
+                // An expected refusal (state, access, another org's link,
+                // GitHub refusing the App): the reason is what the user sees.
                 this.logger.warn({
                     message: 'GitHub App installation link refused',
                     context: GithubService.name,
-                    metadata: { ...metadata, reason: err.message },
+                    metadata: { ...metadata, reason: linkError.message },
                 });
-                throw err;
+                throw linkError;
             }
-            // Unexpected: keep the original error and its stack, which the
-            // client-facing BadRequestException below does not carry.
             this.logger.error({
                 message: 'GitHub App installation link failed',
                 context: GithubService.name,
                 error: err,
-                metadata: { ...metadata, githubStatus: err?.status },
+                metadata,
             });
-            throw new BadRequestException(
-                err?.message || 'Error authenticating with OAUTH.',
-                { cause: err },
-            );
+            throw linkError;
         }
     }
 
@@ -915,6 +945,7 @@ export class GithubService
         try {
             const { token } = params;
             const normalizedHost = this.normalizeGithubHost(params.host);
+            await assertGitServerUrlAllowed(normalizedHost);
             const userOctokit = this.createUserOctokitClient({
                 auth: token,
                 host: normalizedHost,
@@ -966,9 +997,7 @@ export class GithubService
                 status: CreateAuthIntegrationStatus.SUCCESS,
             };
         } catch (err) {
-            throw new BadRequestException(
-                err.message || 'Error authenticating with GITHUB PAT.',
-            );
+            throw toIntegrationLinkError(err, 'GitHub');
         }
     }
 
@@ -2697,7 +2726,11 @@ export class GithubService
 
     async getPullRequestAuthors(params: {
         organizationAndTeamData: OrganizationAndTeamData;
+        requireLoaded?: boolean;
     }): Promise<PullRequestAuthor[]> {
+        let failedRepositories = 0;
+        const authorsData = new Map<string, PullRequestAuthor>();
+
         try {
             const githubAuthDetail = await this.getGithubAuthDetails(
                 params.organizationAndTeamData,
@@ -2716,58 +2749,84 @@ export class GithubService
                 params?.organizationAndTeamData,
             );
             const since = new Date();
-            since.setDate(since.getDate() - 60);
+            since.setDate(since.getDate() - PULL_REQUEST_AUTHORS_WINDOW_DAYS);
+            const sinceTime = since.getTime();
 
-            const authorsSet = new Set<string>();
-            const authorsData = new Map<string, PullRequestAuthor>();
+            const limit = pLimit(PULL_REQUEST_AUTHORS_REPO_CONCURRENCY);
 
-            // Busca paralela otimizada
-            const repoPromises = allRepositories.map(async (repo) => {
-                try {
-                    const { data } = await octokit.rest.pulls.list({
-                        owner: this.ownerOf(repo, githubAuthDetail),
-                        repo: repo.name,
-                        state: 'all',
-                        since: since.toISOString(),
-                        per_page: 100,
-                        sort: 'created',
-                        direction: 'desc',
-                    });
-
-                    // Para na primeira contribuição de cada usuário
-                    for (const pr of data) {
-                        if (pr.user?.id) {
-                            const userId = pr.user.id.toString();
-
-                            if (!authorsSet.has(userId)) {
-                                authorsSet.add(userId);
-                                authorsData.set(userId, {
-                                    id: pr.user.id.toString(),
-                                    name: pr.user.login,
-                                    type:
-                                        pr.user.type === 'Bot' ? 'bot' : 'user',
-                                });
-                            }
+            const repoPromises = allRepositories.map((repo) =>
+                limit(async () => {
+                    try {
+                        // "List pull requests" has no `since` filter, so
+                        // the window is walked page by page: newest first,
+                        // stopping at the first PR created before it. One
+                        // page of 100 left out anyone, a bot included,
+                        // whose last PR was not among the newest 100.
+                        // Authors are taken page by page, so a later page
+                        // that fails keeps the ones already read.
+                        await octokit.paginate(
+                            octokit.rest.pulls.list,
+                            {
+                                owner: this.ownerOf(repo, githubAuthDetail),
+                                repo: repo.name,
+                                state: 'all',
+                                per_page: 100,
+                                sort: 'created',
+                                direction: 'desc',
+                            },
+                            (response, done) => {
+                                for (const pr of response.data) {
+                                    if (
+                                        new Date(pr.created_at).getTime() <
+                                        sinceTime
+                                    ) {
+                                        done();
+                                        break;
+                                    }
+                                    const userId = pr.user?.id?.toString();
+                                    if (userId && !authorsData.has(userId)) {
+                                        authorsData.set(userId, {
+                                            id: userId,
+                                            name: pr.user.login,
+                                            type:
+                                                pr.user.type === 'Bot'
+                                                    ? 'bot'
+                                                    : 'user',
+                                        });
+                                    }
+                                }
+                                return [];
+                            },
+                        );
+                    } catch (error) {
+                        // A 404 means the credential cannot see the
+                        // repository (deleted, dropped from the install,
+                        // made private), so no review runs there and none
+                        // of its authors needs a seat for it. The selection
+                        // never drops a repository, so failing on it would
+                        // stop the seat prune for good.
+                        const hidden = error?.status === 404;
+                        if (!hidden) {
+                            failedRepositories += 1;
                         }
+                        this.logger[hidden ? 'warn' : 'error']({
+                            message: hidden
+                                ? 'Repository not visible to the credential; listed with no pull request authors'
+                                : 'Could not list the pull request authors of a repository',
+                            context: GithubService.name,
+                            error: error,
+                            metadata: {
+                                organizationAndTeamData:
+                                    params?.organizationAndTeamData,
+                                repository: repo.name,
+                                status: error?.status,
+                            },
+                        });
                     }
-                } catch (error) {
-                    this.logger.error({
-                        message: 'Error in getPullRequestAuthors',
-                        context: GithubService.name,
-                        error: error,
-                        metadata: {
-                            organizationAndTeamData:
-                                params?.organizationAndTeamData,
-                        },
-                    });
-                }
-            });
+                }),
+            );
 
             await Promise.all(repoPromises);
-
-            return Array.from(authorsData.values()).sort((a, b) =>
-                a.name.localeCompare(b.name),
-            );
         } catch (err) {
             this.logger.error({
                 message: 'Error in getPullRequestAuthors',
@@ -2777,8 +2836,24 @@ export class GithubService
                     organizationAndTeamData: params?.organizationAndTeamData,
                 },
             });
+            if (params.requireLoaded) {
+                throw err;
+            }
             return [];
         }
+
+        // The seat prune revokes whoever is missing, so a repository whose
+        // list could not be read (a rate limit on page N, an outage) must
+        // fail the call instead of passing for "nobody opened a PR there".
+        if (params.requireLoaded && failedRepositories > 0) {
+            throw new Error(
+                `Could not list pull request authors for ${failedRepositories} of the configured GitHub repositories`,
+            );
+        }
+
+        return Array.from(authorsData.values()).sort((a, b) =>
+            a.name.localeCompare(b.name),
+        );
     }
 
     async addAccessToken(
@@ -4099,7 +4174,15 @@ export class GithubService
                 );
 
                 const graphqlClient = graphql.defaults({
-                    ...(graphQlBaseUrl && { baseUrl: graphQlBaseUrl }),
+                    ...(graphQlBaseUrl && {
+                        baseUrl: graphQlBaseUrl,
+                        request: {
+                            fetch: integrationGuardedFetch(
+                                undefined,
+                                'Git server',
+                            ),
+                        },
+                    }),
                     headers: {
                         authorization: `token ${decryptedPAT}`,
                     },
@@ -5413,6 +5496,94 @@ This is an experimental feature that generates committable changes. Review the d
         }
     }
 
+    /**
+     * PR-level findings are issue comments on GitHub, which have no threads,
+     * so only review threads are covered.
+     */
+    async getAnsweredReviewThreadRootIds(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: Partial<Repository>;
+        prNumber: number;
+    }): Promise<Set<string> | null> {
+        const { organizationAndTeamData, repository, prNumber } = params;
+
+        const query = `
+           query ($owner: String!, $name: String!, $number: Int!, $cursor: String) {
+              repository(owner: $owner, name: $name) {
+                pullRequest(number: $number) {
+                  reviewThreads(first: 100, after: $cursor) {
+                    nodes {
+                      comments(first: 1) {
+                        totalCount
+                        nodes {
+                          fullDatabaseId
+                        }
+                      }
+                    }
+                    pageInfo {
+                      hasNextPage
+                      endCursor
+                    }
+                  }
+                }
+              }
+            }
+        `;
+
+        try {
+            const githubAuthDetail = await this.getGithubAuthDetails(
+                organizationAndTeamData,
+            );
+            const graphql = await this.instanceGraphQL(organizationAndTeamData);
+
+            const variables = {
+                owner: this.ownerOf(repository, githubAuthDetail),
+                name: repository.name,
+                number: prNumber,
+                cursor: null as string | null,
+            };
+
+            const answered = new Set<string>();
+            let hasNextPage = true;
+            while (hasNextPage) {
+                const response: any = await graphql(query, { ...variables });
+                const reviewThreads =
+                    response?.repository?.pullRequest?.reviewThreads;
+
+                const threads = (reviewThreads?.nodes ?? []).map((thread) => ({
+                    // fullDatabaseId is the REST id the posted comment is saved under.
+                    rootIds: [thread?.comments?.nodes?.[0]?.fullDatabaseId],
+                    replies:
+                        (thread?.comments?.totalCount ?? 0) > 1 ? [{}] : [],
+                }));
+                answeredThreadRootIds(threads).forEach((id) =>
+                    answered.add(id),
+                );
+
+                const endCursor = reviewThreads?.pageInfo?.endCursor ?? null;
+                // Without a cursor the next request would read the first page again.
+                hasNextPage =
+                    !!reviewThreads?.pageInfo?.hasNextPage && !!endCursor;
+                variables.cursor = endCursor;
+            }
+
+            return answered;
+        } catch (error) {
+            this.logger.warn({
+                message: `Could not read answered review threads for PR#${prNumber}`,
+                context: GithubService.name,
+                error,
+                metadata: {
+                    organizationId: organizationAndTeamData?.organizationId,
+                    teamId: organizationAndTeamData?.teamId,
+                    repositoryId: repository?.id,
+                    prNumber,
+                },
+            });
+            return null;
+        }
+    }
+
     async getPullRequestsWithChangesRequested(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: Partial<Repository>;
@@ -6507,6 +6678,25 @@ This is an experimental feature that generates committable changes. Review the d
         try {
             if (!params?.repository) {
                 return null;
+            }
+
+            // GitHub Enterprise Server numbers repositories per server: with
+            // the sending host, only a config on that server takes the event.
+            if (params?.host) {
+                const repositoryId = String(params.repository.id ?? '');
+                const configs =
+                    await this.integrationConfigService.findIntegrationConfigWithTeams(
+                        IntegrationConfigKey.REPOSITORIES,
+                        repositoryId,
+                        PlatformType.GITHUB,
+                    );
+                return (
+                    webhookConfigsOfInstance(PlatformType.GITHUB, configs, {
+                        host: params.host,
+                        repositoryId,
+                        repositoryFullName: params.repositoryFullName,
+                    })[0] ?? null
+                );
             }
 
             const integrationConfig =
