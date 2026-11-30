@@ -9,7 +9,7 @@ import { useReactQueryInvalidateQueries } from "@hooks/use-invalidate-queries";
 import { getCookies } from "cookies-next/client";
 import { signOut } from "next-auth/react";
 import { deleteFiltersInLocalStorage } from "src/app/(app)/issues/_constants";
-import { SETUP_LAST_STEP_PREFIX } from "src/app/(setup)/setup/_components/setup-step-tracker";
+import { SETUP_LAST_STEP_PREFIX } from "src/app/(setup)/setup/_config/setup-progress-cookie";
 import { ClientSideCookieHelpers } from "src/core/utils/cookie";
 
 function SignOutContent() {

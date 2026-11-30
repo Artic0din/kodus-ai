@@ -6,14 +6,8 @@ import { setCookie } from "cookies-next/client";
 import { useAuth } from "src/core/providers/auth.provider";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 
+import { getSetupCookieName } from "../_config/setup-progress-cookie";
 import { getStepByPath } from "../_config/setup-steps";
-
-export const SETUP_LAST_STEP_PREFIX = "setup-last-step";
-
-// Scoped per team: a user setting up an additional team must not resume the
-// steps they reached for another team.
-export const getSetupCookieName = (userId: string, teamId: string) =>
-    `${SETUP_LAST_STEP_PREFIX}-${userId}-${teamId}`;
 
 export const SetupProgressSaver = () => {
     const pathname = usePathname();

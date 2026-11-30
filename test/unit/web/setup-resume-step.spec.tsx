@@ -8,7 +8,11 @@ const mockCookies: Record<string, string> = {};
 const mockReplace = jest.fn();
 const mockRemoveQueries = jest.fn();
 const mockSearchParams = new URLSearchParams();
-let mockTeamId = 'new-team';
+let mockTeamId: string | undefined = 'new-team';
+let mockTeams = [
+    { uuid: 'onboarded', status: 'active' },
+    { uuid: 'new-team', status: 'active' },
+];
 
 const mockNavigation = {
     redirect: (href: string) => mockRedirect(href),
@@ -58,34 +62,74 @@ jest.mock('src/core/providers/auth.provider', () => ({
 jest.mock('src/core/providers/selected-team-context', () => ({
     useSelectedTeamId: () => ({ teamId: mockTeamId }),
 }));
+// The setup page is a server component: it reads the session and cookies on
+// the server, with the selected team from the same cookie the client uses.
+jest.mock('src/core/config/auth', () => ({
+    auth: async () => ({ user: { userId: 'user-1' } }),
+}));
+const mockHeaders = {
+    cookies: async () => ({
+        get: (name: string) => {
+            const value =
+                name === 'global-selected-team-id'
+                    ? mockTeamId
+                    : mockCookies[name];
+            return value === undefined ? undefined : { value };
+        },
+    }),
+};
+jest.mock('next/headers', () => mockHeaders);
+jest.mock('@services/teams/fetch', () => ({
+    getTeams: async () => mockTeams,
+}));
+jest.doMock(
+    require.resolve('next/headers', { paths: [`${process.cwd()}/apps/web`] }),
+    () => mockHeaders,
+);
 
 const Setup = require('../../../apps/web/src/app/(setup)/setup/page').default;
 const SignOut =
     require('../../../apps/web/src/app/(auth)/sign-out/page').default;
 const {
     getSetupCookieName,
-} = require('../../../apps/web/src/app/(setup)/setup/_components/setup-step-tracker');
+} = require('../../../apps/web/src/app/(setup)/setup/_config/setup-progress-cookie');
 
 beforeEach(() => {
     for (const key of Object.keys(mockCookies)) delete mockCookies[key];
     mockRedirect.mockClear();
 });
 
-it("does not resume another team's setup progress", () => {
+it("does not resume another team's setup progress", async () => {
     mockCookies[getSetupCookieName('user-1', 'onboarded')] =
         '/setup/choosing-a-pull-request';
     mockTeamId = 'new-team';
 
-    expect(() => Setup()).toThrow('redirect:/setup/choose-workspace');
+    await expect(Setup()).rejects.toThrow('redirect:/setup/choose-workspace');
 });
 
-it("resumes the selected team's own setup progress", () => {
+it("resumes the selected team's own setup progress", async () => {
     mockCookies[getSetupCookieName('user-1', 'new-team')] =
         '/setup/choosing-repositories';
     mockTeamId = 'new-team';
 
-    expect(() => Setup()).toThrow('redirect:/setup/choosing-repositories');
+    await expect(Setup()).rejects.toThrow(
+        'redirect:/setup/choosing-repositories',
+    );
 });
+
+it.each([
+    ['no team is selected', undefined],
+    ['the selected team is gone', 'deleted-team'],
+])(
+    "resumes the first team's progress when %s, as the tracker saves it",
+    async (_, selected) => {
+        mockCookies[getSetupCookieName('user-1', 'onboarded')] =
+            '/setup/review-mode';
+        mockTeamId = selected;
+
+        await expect(Setup()).rejects.toThrow('redirect:/setup/review-mode');
+    },
+);
 
 it("clears the signed-out user's setup progress even without a selected team", async () => {
     const selected = getSetupCookieName('user-1', 'new-team');
