@@ -9,7 +9,7 @@ description: Use when the user wants to see or change how Kody reviews code (Set
 
 Read and change the code review settings the web app shows under Settings > Code Review, without opening the browser: review cadence, base branches, ignored paths, approval policy, categories and their instructions, severity filter and limits, PR summary, custom prompt, Kody Rules learning, Business Logic options, linked repositories, and the review model.
 
-Run the commands yourself on the user's behalf; do not hand them commands to run.
+Run the commands yourself on the user's behalf.
 
 ## Trigger Hints
 

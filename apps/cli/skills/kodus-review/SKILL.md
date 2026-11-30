@@ -41,13 +41,11 @@ If the request is to validate local changes against business rules, task require
 - Make minimal, targeted changes to address each issue.
 - If an issue is not actionable or is a false positive, explain why and skip.
 
-5. Re-run review if needed.
+5. Re-run the review until it is clean.
 
-- After fixes, rerun `kodus review --prompt-only` to confirm issues are resolved.
+- After fixes, rerun `kodus review --prompt-only`. Done when it returns no actionable findings, or each remaining one is explained to the user as a false positive.
 
 ## Notes
 
-- Prefer `--prompt-only` for predictable parsing.
-- Avoid `--interactive` unless the user explicitly asks.
-- Redirect PR-vs-task validation requests to `kodus-business-rules-validation`.
-- Use `review --help` to undertstand review possibilities
+- Use `--interactive` only when the user explicitly asks.
+- Use `kodus review --help` to understand the review options.

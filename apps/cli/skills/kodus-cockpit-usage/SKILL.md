@@ -1,28 +1,17 @@
 ---
 name: kodus-cockpit-usage
-description: Use when the user asks for Kodus metrics or spend — Cockpit numbers (PR cycle time, lead time, deploy frequency, bug ratio, PR size, implementation rate of Kody's suggestions, 👍/👎 feedback, ignored criticals, repository or Kody Rules health, delivered-as-asked, code hotspots) or token usage and cost (by day, PR, developer, review run or model) — via `kodus cockpit <tab>` and `kodus usage tokens`.
+description: Use when the user asks for Kodus metrics or spend — delivery metrics (cycle time, lead time, deploy frequency, bug ratio, PR size), Kody review metrics (implementation rate, feedback, ignored criticals, repository or rule health), delivered-as-asked and code hotspots, or token usage and cost by day, PR, developer, review run or model — via `kodus cockpit <tab>` and `kodus usage tokens`.
 ---
 
 # Kodus Cockpit and Token Usage
 
-## Overview
-
-The web app's Cockpit and Token Usage pages, read from the terminal. Each command calls the same endpoints the page renders, with the logged-in user's permissions, so the numbers match what the user sees in the browser for the same team, period and filters.
-
 ## Goal
 
-Answer questions about the team's review metrics and LLM spend with these commands, instead of sending the user to the web app.
-
-## Trigger Hints
-
-- "cycle time", "lead time", "deploy frequency", "how many PRs merged", "PR size", "bug ratio", "who merged the most PRs".
-- "implementation rate", "how many suggestions were implemented", "thumbs down", "negative feedback", "ignored criticals", "which rules are noisy", "repository health".
-- "delivered as asked", "PRs against their task", "code hotspots", "fragile areas".
-- "token usage", "how much did we spend", "cost by model", "cost per PR", "which developer used the most tokens".
+Answer questions about the team's review metrics and LLM spend from the terminal, instead of sending the user to the web app. Each command calls the same endpoints the Cockpit and Token Usage pages render, with the logged-in user's permissions, so the numbers match the browser for the same team, period and filters.
 
 ## Workflow
 
-Unless specifically stated, YOU must run the Kodus CLI commands on behalf of the user.
+Run the Kodus CLI commands yourself, unless the user asks otherwise.
 
 1. These commands need a logged-in user (team keys do not cover them). If a command fails with an auth error, ask the user to run:
 
@@ -66,4 +55,4 @@ kodus usage tokens --by model --from 2026-10-27 --to 2026-11-02 --json
 
 ## Safety Notes
 
-- Read-only commands. A 403 means the user's role or plan has no access to the Cockpit or Token Usage; tell them, do not retry with other credentials.
+- Read-only commands. A 403 means the user's role or plan has no access to the Cockpit or Token Usage; tell them, and stop there with the credentials they have.

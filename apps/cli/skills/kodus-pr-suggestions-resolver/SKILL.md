@@ -43,13 +43,12 @@ kodus pr suggestions --pr-number <number> --repo-id <id>
 ### 4) Apply fixes one by one
 
 - Make changes per accepted suggestion.
-- Keep edits minimal and focused.
 - If a suggestion is unclear, ask a clarifying question before changing code.
 
 ### 5) Validate with build/tests (when available)
 
 - Run the most relevant build or tests for the edited area.
-- If no tests are available or running them is not possible, state that explicitly.
+- If no tests ran, say so in the report.
 
 ### 6) Report results
 

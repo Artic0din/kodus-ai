@@ -7,13 +7,11 @@ description: Use when the user wants to create, update, view, pause, resume or d
 
 ## Overview
 
-Kody Rules are a set of guidelines that Kody follows when generating code. They help ensure that the generated code is consistent, high-quality, and aligned with the user's preferences and project requirements.
+Kody Rules are custom review rules that Kody checks pull requests against, scoped to one repository or `global`.
 
 ## Goal
 
-Manage Kody Rules through Kodus CLI only. Do not suggest creating rule files manually.
-
-ALWAYS Use `kodus rules` subcommands for all create, update, view, pause, resume and delete operations. All these rules are ALWAYS managed by the `kodus rules` command from the CLI. Do NOT suggest creating files or storing rules in any other way. When the user wants to create, update, view, pause, resume or delete Kody Rules, utilize the `kodus rules` command with the appropriate subcommands and options as outlined in the instructions files.
+Every rule operation (create, update, view, pause, resume, delete) goes through `kodus rules`, as the instructions files below describe.
 
 ## Authentication
 
@@ -24,11 +22,7 @@ ALWAYS Use `kodus rules` subcommands for all create, update, view, pause, resume
 
 When centralized config is enabled for the selected team/repository scope, `kodus rules create`, `update`, `pause`, `resume` and `delete` may return centralized PR metadata instead of directly changed rule records.
 
-- Treat this as success, not failure.
-- Prioritize reporting `prUrl` (and `prNumber` when available).
-- Explain that the change is pending until the centralized PR is merged and synced.
-- Do not claim a rule was directly persisted when the result is centralized PR mode.
-- When output includes both direct results and centralized PR metadata, prefer communicating the centralized PR outcome.
+- Treat it as success: report `prUrl` (and `prNumber`), and say the change is pending until that PR is merged and synced. When the output has both direct results and PR metadata, report the PR outcome.
 
 ## Shared Workflow
 
@@ -64,18 +58,12 @@ Then select and pass `--repo-id <id>`.
 
 ## How to Use
 
-Read individual instructions files for detailed explanations and examples:
+Before running each action, load its instructions file, including when the user moves on to a different action mid-task. For a request that fits none of them, clarify which action the user means first.
 
 - [instructions/create-kody-rule.md](instructions/create-kody-rule.md): Guidelines for creating new Kody Rules.
 - [instructions/update-kody-rule.md](instructions/update-kody-rule.md): Guidelines for updating existing Kody Rules.
 - [instructions/view-kody-rules.md](instructions/view-kody-rules.md): Guidelines for viewing and retrieving Kody Rules.
 - [instructions/change-kody-rule-status.md](instructions/change-kody-rule-status.md): Guidelines for pausing, resuming and deleting Kody Rules.
-
-You MUST always load at least one of these instructions files to handle the specific user request related to Kody Rules. Each file contains detailed steps and examples for the corresponding action (create, update, view, pause/resume/delete). Always ensure that you are following the instructions in these files when managing Kody Rules through the `kodus rules` command.
-
-Should the user request an action that is not covered by these instructions, you should first clarify the user's intent and then determine if it falls under create, update, view, pause, resume or delete operations. If it does, proceed to load the corresponding instructions file to ensure that you are following the correct workflow for managing Kody Rules through the `kodus rules` command.
-
-Should the user request a new action related to Kody Rules that differs from the initial action, you should load the appropriate instructions file for that new action to ensure that you are following the correct workflow for managing Kody Rules through the `kodus rules` command.
 
 ## Structure of a Kody Rule
 
