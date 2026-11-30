@@ -813,9 +813,11 @@ describe('doctor checks — each condition in scope, one at a time', () => {
             };
             const results = await gitAccessCheck(git).run(ctx());
             expect(problems(results)).toEqual([]);
-            expect(
-                results.find((r) => r.check === 'git.webhook'),
-            ).toMatchObject({ status: 'unknown', blocking: true });
+            const line = results.find((r) => r.check === 'git.webhook');
+            expect(line).toMatchObject({ status: 'unknown', blocking: true });
+            expect(line?.title).toContain(
+                `newest ${WEBHOOK_EVENTS_CAP} GitHub events Kodus received are too few`,
+            );
         });
 
         it('events that could not be read are not "no event arrived": a missing hook is unverified, not failed', async () => {
