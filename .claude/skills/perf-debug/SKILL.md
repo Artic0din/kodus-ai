@@ -15,7 +15,7 @@ pull-requests, settings and cockpit screens.
    Chrome MCP. App is auth-gated; `/` is 404 post-Next16, log in at `/sign-in`
    (email → Continue → password) as a local user whose org has data. To set
    its password, hash one in the API container
-   (`docker exec kodus_api node -e "console.log(require('bcryptjs').hashSync('<pw>', 10))"`)
+   (`docker exec kodus_api node -e 'console.log(require("bcryptjs").hashSync(process.argv[1], 10))' '<pw>'`)
    and `UPDATE users SET password = '<hash>' WHERE email = '<email>'`. The
    hash contains `$`: run the SQL from an interactive `psql` session, not a
    double-quoted `psql -c "…"`.

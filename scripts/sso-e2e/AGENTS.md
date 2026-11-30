@@ -171,8 +171,10 @@ If you find yourself doing this often, consider promoting
 
 ## Hard rules
 
-- Keep the cookie-domain algorithm's 2-label minimum. Widening it would
-  permit public-suffix scopes (`.io`, `.com`, `.co.uk`).
+- Keep the cookie-domain algorithm's 2-label minimum: it blocks
+  single-label scopes (`.io`, `.com`). It is not public-suffix
+  validation: `kodus.co.uk` + `another.co.uk` yields `.co.uk`, an
+  accepted risk pinned in `derive-sso-cookie-domain.spec.ts`.
 - `mkcert -install` needs sudo: ask the user to run it.
 
 ## Commit hygiene
