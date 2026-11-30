@@ -430,17 +430,19 @@ export function stallWatchdogThread(): void {
 
                 // Resume before resolving file positions. The first map for a
                 // bundle can involve substantial synchronous I/O and parsing.
+                // The frames were read while paused: a main thread that is
+                // busy again must not hold them back behind Debugger.disable.
                 session.post('Debugger.resume', (err) => {
-                    session.post('Debugger.disable', () => {
-                        if (err) {
-                            finish(
-                                null,
-                                `Debugger.resume failed: ${errorText(err)}`,
-                            );
-                        } else {
-                            finish(rawFrames.map((raw) => frame(...raw)));
-                        }
-                    });
+                    // After the bound fired, the session may be disconnected.
+                    if (!done) session.post('Debugger.disable');
+                    if (err) {
+                        finish(
+                            null,
+                            `Debugger.resume failed: ${errorText(err)}`,
+                        );
+                    } else {
+                        finish(rawFrames.map((raw) => frame(...raw)));
+                    }
                 });
             }
             session.on('Debugger.scriptParsed', onScript);
@@ -826,6 +828,15 @@ export function stallWatchdogThread(): void {
                         stack: null,
                         stackUnavailable: 'not-captured',
                     });
+                // It may have crossed alertMs after the last check saw it.
+                else if (s.endedMs >= cfg.alertMs)
+                    alert(
+                        s,
+                        s.endedMs,
+                        s.last ?? {
+                            where: 'an unknown place (no capture finished yet)',
+                        },
+                    );
                 emitRecovered(s.endedMs, s.startedAt);
             }
         }

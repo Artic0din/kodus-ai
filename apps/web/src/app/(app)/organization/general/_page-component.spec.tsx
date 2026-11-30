@@ -127,6 +127,30 @@ describe("General settings — review mode commands", () => {
         ).toBeEnabled();
     });
 
+    it("shows a stored restriction once a failed read recovers in place", () => {
+        const page = (
+            reviewCommandModes?: { heavyBlocked: boolean; ultraBlocked: boolean },
+        ) => (
+            <FeatureFlagsProvider featureFlags={{ ultraReview: true }}>
+                <GeneralOrganizationSettingsPage
+                    email="owner@acme.dev"
+                    timezone={Timezone.NEW_YORK}
+                    autoJoinConfig={{ enabled: false, domains: ["acme.dev"] }}
+                    reviewCommandModes={reviewCommandModes}
+                    fixedEgressIp={NO_FIXED_IP}
+                />
+            </FeatureFlagsProvider>
+        );
+        const { rerender } = render(page());
+        rerender(page({ heavyBlocked: true, ultraBlocked: false }));
+
+        const heavy = screen.getByRole("switch", {
+            name: "Allow Heavy review by command",
+        });
+        expect(heavy).toBeEnabled();
+        expect(heavy).not.toBeChecked();
+    });
+
     it("keeps a newer server restriction when only the other command is edited", async () => {
         const page = (heavyBlocked: boolean) => (
             <FeatureFlagsProvider featureFlags={{ ultraReview: true }}>

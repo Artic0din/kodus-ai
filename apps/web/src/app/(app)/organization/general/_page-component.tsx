@@ -114,10 +114,6 @@ export const GeneralOrganizationSettingsPage = (props: {
     }>(null);
     const serverHeavyBlocked = serverModes?.heavyBlocked;
     const serverUltraBlocked = serverModes?.ultraBlocked;
-    useEffect(() => {
-        modeValuesFromServer.current = null;
-    }, [serverHeavyBlocked, serverUltraBlocked]);
-
     const form = useForm<SettingsFormData>({
         mode: "onChange",
         resolver: zodResolver(createSettingsSchema(userDomain)),
@@ -139,6 +135,21 @@ export const GeneralOrganizationSettingsPage = (props: {
         getFieldState,
         formState: { errors, isDirty, isValid },
     } = form;
+
+    useEffect(() => {
+        modeValuesFromServer.current = null;
+        // A read that failed, then recovered in place, left the fallback
+        // defaults on untouched switches.
+        for (const [key, value] of [
+            ["heavyBlocked", serverHeavyBlocked],
+            ["ultraBlocked", serverUltraBlocked],
+        ] as const) {
+            const field = `reviewCommandModes.${key}` as const;
+            if (value !== undefined && !getFieldState(field).isDirty) {
+                resetField(field, { defaultValue: value });
+            }
+        }
+    }, [serverHeavyBlocked, serverUltraBlocked, getFieldState, resetField]);
 
     const autoJoinEnabled = useWatch({
         control,

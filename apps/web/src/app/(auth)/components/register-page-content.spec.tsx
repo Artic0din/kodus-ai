@@ -56,4 +56,45 @@ describe("registration keyboard reveal", () => {
             else Reflect.deleteProperty(window, "visualViewport");
         }
     });
+    it("reveals a field focused while the keyboard is already open", async () => {
+        const original = Object.getOwnPropertyDescriptor(
+            window,
+            "visualViewport",
+        );
+        const viewport = Object.assign(new EventTarget(), {
+            offsetTop: 0,
+            height: window.innerHeight,
+            scale: 1,
+        });
+        Object.defineProperty(window, "visualViewport", {
+            configurable: true,
+            value: viewport,
+        });
+
+        try {
+            render(
+                <div data-testid="form-scroll" style={{ overflowY: "auto" }}>
+                    <RegisterPageContent />
+                </div>,
+            );
+            const scrollArea = screen.getByTestId("form-scroll");
+            viewport.height -= 250;
+            act(() => viewport.dispatchEvent(new Event("resize")));
+
+            const input = screen.getByRole("textbox", { name: /email/i });
+            jest.spyOn(input, "getBoundingClientRect").mockReturnValue(
+                new DOMRect(0, window.innerHeight - 50, 200, 30),
+            );
+            await act(async () => {
+                input.focus();
+                await new Promise((resolve) => requestAnimationFrame(resolve));
+            });
+
+            expect(scrollArea.scrollTop).toBe(246);
+        } finally {
+            if (original)
+                Object.defineProperty(window, "visualViewport", original);
+            else Reflect.deleteProperty(window, "visualViewport");
+        }
+    });
 });

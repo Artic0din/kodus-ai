@@ -390,6 +390,69 @@ const skip = process.env.SKIP_INTEGRATION === 'true';
             });
         });
 
+        it('a reconnect that kept the tokens but changed client settings keeps them through a queued refresh', async () => {
+            if (!admin) return;
+            const a = await pod();
+            await seed(a, {});
+            const queued = await a.oauth.getOAuthState(ORG, INT);
+            await a.oauth.saveOAuthState(
+                ORG,
+                INT,
+                MCPIntegrationOAuthStatus.ACTIVE,
+                { ...queued, clientId: 'client-reconnected' } as any,
+            );
+
+            const result = await (a.oauth as any).refreshLocked(
+                a.ds.getRepository(MCPIntegrationOAuthEntity),
+                ORG,
+                INT,
+                queued,
+                true,
+            );
+
+            expect(result.outcome).toBe('refreshed');
+            expect(await a.oauth.getOAuthState(ORG, INT)).toMatchObject({
+                clientId: 'client-reconnected',
+                tokens: { accessToken: 'a2', refreshToken: 'r2' },
+            });
+        });
+
+        it('a reconnect to a public client does not refresh with the old client secret', async () => {
+            if (!admin) return;
+            const a = await pod();
+            await seed(a, {});
+            const stored = await a.oauth.getOAuthState(ORG, INT);
+            const queued = { ...stored, clientSecret: 'old-client-secret' };
+            await a.oauth.saveOAuthState(
+                ORG,
+                INT,
+                MCPIntegrationOAuthStatus.ACTIVE,
+                { ...stored, clientId: 'public-client' } as any,
+            );
+            let sentSecret: string | null | undefined;
+            endpoint.server.prependListener('request', (req) => {
+                let body = '';
+                req.on('data', (chunk) => (body += chunk));
+                req.on('end', () => {
+                    sentSecret = new URLSearchParams(body).get('client_secret');
+                });
+            });
+
+            const result = await (a.oauth as any).refreshLocked(
+                a.ds.getRepository(MCPIntegrationOAuthEntity),
+                ORG,
+                INT,
+                queued,
+                true,
+            );
+
+            expect(result.outcome).toBe('refreshed');
+            expect(sentSecret).toBeNull();
+            const saved = await a.oauth.getOAuthState(ORG, INT);
+            expect(saved?.clientId).toBe('public-client');
+            expect(saved?.clientSecret).toBeUndefined();
+        });
+
         it('as many grants refreshing at once as the pool has connections all finish', async () => {
             if (!admin) return;
             const a = await pod(2);

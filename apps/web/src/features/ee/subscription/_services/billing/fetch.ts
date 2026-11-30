@@ -114,30 +114,26 @@ export const getOrganizationMemberLabels = async (params: {
     // request-target limits. Missing labels from one batch can still fall back.
     const ids = [...new Set(params.ids)];
     const batchSize = 25;
-    const entries: Array<[string, string]> = [];
+    const batches: Array<Array<string>> = [];
     for (let first = 0; first < ids.length; first += batchSize) {
-        const response = await authorizedFetch<unknown>(
-            pathToApiUrl("/code-management/organization-members/labels"),
-            {
-                params: {
-                    teamId: params.teamId,
-                    ids: ids.slice(first, first + batchSize).join(","),
-                },
-            },
-        ).catch(() => null);
-        if (
-            response &&
-            typeof response === "object" &&
-            !Array.isArray(response)
-        ) {
-            entries.push(
-                ...Object.entries(response).filter(
-                    (entry): entry is [string, string] =>
-                        typeof entry[1] === "string",
-                ),
-            );
-        }
+        batches.push(ids.slice(first, first + batchSize));
     }
+    const responses = await Promise.all(
+        batches.map((batch) =>
+            authorizedFetch<unknown>(
+                pathToApiUrl("/code-management/organization-members/labels"),
+                { params: { teamId: params.teamId, ids: batch.join(",") } },
+            ).catch(() => null),
+        ),
+    );
+    const entries = responses.flatMap((response) =>
+        response && typeof response === "object" && !Array.isArray(response)
+            ? Object.entries(response).filter(
+                  (entry): entry is [string, string] =>
+                      typeof entry[1] === "string",
+              )
+            : [],
+    );
     return Object.fromEntries(entries);
 };
 

@@ -223,19 +223,26 @@ export function gitAccessCheck(deps: GitDeps): DoctorCheck {
                     const deliveredHere = !!delivered?.repositoryIds.has(
                         repo.id,
                     );
+                    // A full sample can hold only a busier repository's events,
+                    // so missing from it proves no more than an unreadable one.
+                    const sample =
+                        !deliveredHere &&
+                        (delivered?.platformEvents ?? 0) >= WEBHOOK_EVENTS_CAP
+                            ? null
+                            : delivered;
                     if (d.hook === 'stale') {
                         (deliveredHere
                             ? staleButDelivered
-                            : !delivered
+                            : !sample
                               ? staleUnreadable
                               : hookStale
                         ).push(repo.name);
-                    } else if (d.hook === 'missing' && !delivered) {
+                    } else if (d.hook === 'missing' && !sample) {
                         hookUnreadable.push(repo.name);
-                    } else if (d.hook === 'app-level' && !delivered) {
+                    } else if (d.hook === 'app-level' && !sample) {
                         appUnreadable.push(repo.name);
                     } else if (d.hook === 'missing' && !deliveredHere) {
-                        (delivered!.platformEvents
+                        (sample!.platformEvents
                             ? hookUncovered
                             : hookMissing
                         ).push(repo.name);
@@ -280,6 +287,11 @@ export function gitAccessCheck(deps: GitDeps): DoctorCheck {
                     }
                 }
 
+                // Read but capped is the only way a repository lands in an
+                // "unreadable" list while `delivered` is set.
+                const eventsUnread = delivered
+                    ? `the newest ${WEBHOOK_EVENTS_CAP} ${git} events Kodus received are too few`
+                    : 'the events Kodus received could not be read';
                 const providerSaid = errors.size
                     ? ` Provider said: ${[...errors].slice(0, 2).join('; ')}`
                     : '';
@@ -339,7 +351,7 @@ export function gitAccessCheck(deps: GitDeps): DoctorCheck {
                         check: 'git.webhook',
                         status: 'unknown',
                         scope,
-                        title: `No repository webhook was found on ${names(hookUnreadable)}, and the events Kodus received could not be read to tell whether ${hookUnreadable.length === 1 ? 'it delivers' : 'they deliver'} anyway.`,
+                        title: `No repository webhook was found on ${names(hookUnreadable)}, and ${eventsUnread} to tell whether ${hookUnreadable.length === 1 ? 'it delivers' : 'they deliver'} anyway.`,
                         fix: `Open a pull request there to confirm; check the repository's webhooks in ${git} for ${webhookUrl}.`,
                         blocking: true,
                     });
@@ -349,7 +361,7 @@ export function gitAccessCheck(deps: GitDeps): DoctorCheck {
                         check: 'git.webhook',
                         status: 'unknown',
                         scope,
-                        title: `Could not tell whether the GitHub App delivers events for ${names(appUnreadable)}: the events Kodus received could not be read.`,
+                        title: `Could not tell whether the GitHub App delivers events for ${names(appUnreadable)}: ${eventsUnread}.`,
                         fix: `Open a pull request there to confirm, or check the app's webhook URL (${webhookUrl}) and its "Recent deliveries" in GitHub > Settings > Developer settings > GitHub Apps.`,
                         blocking: true,
                     });
@@ -359,7 +371,7 @@ export function gitAccessCheck(deps: GitDeps): DoctorCheck {
                         check: 'git.webhook',
                         status: 'unknown',
                         scope,
-                        title: `The Kodus webhook on ${names(staleUnreadable)} carries a token this api no longer accepts, and the events Kodus received could not be read to tell whether ${staleUnreadable.length === 1 ? 'it still delivers' : 'they still deliver'}.`,
+                        title: `The Kodus webhook on ${names(staleUnreadable)} carries a token this api no longer accepts, and ${eventsUnread} to tell whether ${staleUnreadable.length === 1 ? 'it still delivers' : 'they still deliver'}.`,
                         fix: 'If CODE_MANAGEMENT_SECRET or CODE_MANAGEMENT_WEBHOOK_TOKEN changed, deselect and reselect these repositories in Settings > Git to recreate the hook.',
                         blocking: true,
                     });

@@ -457,22 +457,30 @@ export class IntegrationOAuthService {
             };
         }
 
+        // The stored row wins over the queued request: a reconnect can keep
+        // the token strings yet change their expiry or client settings. The
+        // request fills what the row lacks (a client secret from config) only
+        // for the same client, never pairing a new client with an old secret.
+        const source =
+            !storedState.clientId || storedState.clientId === oauthState.clientId
+                ? { ...oauthState, ...storedState }
+                : storedState;
         try {
             const newTokens = await checkAndRefreshOAuth(
-                oauthState.asMetadata!.token_endpoint,
+                source.asMetadata!.token_endpoint,
                 {
-                    tokens: current,
-                    clientId: oauthState.clientId!,
-                    clientSecret: oauthState.clientSecret,
-                    redirectUri: oauthState.redirectUri!,
+                    tokens: source.tokens as TokenData,
+                    clientId: source.clientId!,
+                    clientSecret: source.clientSecret,
+                    redirectUri: source.redirectUri!,
                     force,
                 },
             );
             if (!newTokens) {
-                return { outcome: 'failed', state: oauthState };
+                return { outcome: 'failed', state: source };
             }
 
-            const next = { ...oauthState, tokens: newTokens };
+            const next = { ...source, tokens: newTokens };
             // Only over the row read above: a reconnect saved while the token
             // endpoint answered (it does not take this lock) is kept.
             const written = await repository.update(
@@ -500,7 +508,7 @@ export class IntegrationOAuthService {
                     repository,
                     organizationId,
                     integrationId,
-                    oauthState,
+                    source,
                     'the provider rejected the refresh grant',
                 );
                 return {
@@ -509,7 +517,7 @@ export class IntegrationOAuthService {
                 };
             }
             this.logRefreshFailure(organizationId, integrationId, error);
-            return { outcome: 'failed', state: oauthState };
+            return { outcome: 'failed', state: source };
         }
     }
 

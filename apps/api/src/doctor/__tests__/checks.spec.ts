@@ -803,6 +803,23 @@ describe('doctor checks — each condition in scope, one at a time', () => {
             expect(line?.fix).toContain('organization or group webhook');
         });
 
+        it('a stale hook missing from a capped event sample is unverified, not failed', async () => {
+            const git = {
+                ...healthyGit({ hook: 'stale' }),
+                deliveredEvents: jest.fn(async () => ({
+                    platformEvents: WEBHOOK_EVENTS_CAP,
+                    repositoryIds: new Set(['999']),
+                })),
+            };
+            const results = await gitAccessCheck(git).run(ctx());
+            expect(problems(results)).toEqual([]);
+            const line = results.find((r) => r.check === 'git.webhook');
+            expect(line).toMatchObject({ status: 'unknown', blocking: true });
+            expect(line?.title).toContain(
+                `newest ${WEBHOOK_EVENTS_CAP} GitHub events Kodus received are too few`,
+            );
+        });
+
         it('events that could not be read are not "no event arrived": a missing hook is unverified, not failed', async () => {
             const git = {
                 ...healthyGit({ hook: 'missing' }),

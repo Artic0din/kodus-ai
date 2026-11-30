@@ -694,6 +694,56 @@ describe('startStallWatchdog (real worker thread)', () => {
         expect(context.level).toBe('critical');
         expect(context.stalledMs).toBeGreaterThanOrEqual(2_500);
     });
+    it('alerts critical a captured stall that crossed alertMs only after the last check saw it', async () => {
+        const http = await import('http');
+        const hits: { path: string; body: string }[] = [];
+        const server = http.createServer((req, res) => {
+            let body = '';
+            req.on('data', (c) => (body += c));
+            req.on('end', () => {
+                hits.push({ path: req.url ?? '', body });
+                res.end('ok');
+            });
+        });
+        await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+        const { port } = server.address() as { port: number };
+        const reports: StallReport[] = [];
+        // Checks a second apart and alertMs just short of the stall's end:
+        // most runs see no check between the two, so only recovery can alert.
+        stop = startStallWatchdog(
+            {
+                thresholdMs: 400,
+                checkIntervalMs: 1_000,
+                tickIntervalMs: 20,
+                profileMs: 0,
+                maxCapturesPerStall: 1,
+                alertMs: 1_700,
+                heartbeatUrl: `http://127.0.0.1:${port}/api/v1/heartbeat/critical`,
+                pingIntervalMs: 0,
+                writeFd: null,
+                identity: { role: 'test' },
+                onReport: keep(reports),
+            },
+            logger,
+        );
+        await settle(200);
+        await arm({ quietMs: 2_500, maxWaitMs: 15_000 });
+        burnCpuInATightLoopForTest(1_800);
+        const recovered = await waitFor(
+            () => reports.find((r) => r.kind === 'recovered'),
+            10_000,
+        );
+        await settle(500);
+        server.close();
+        const critical = hits.filter(
+            (h) =>
+                h.path === '/api/v1/heartbeat/critical/fail' &&
+                JSON.parse(h.body).context?.startedAt === recovered.startedAt,
+        );
+        expect(recovered.stalledMs).toBeGreaterThanOrEqual(1_700);
+        expect(critical).toHaveLength(1);
+    });
+
     it('names the job, PR, stage and tool call that were running when the stall began', async () => {
         const { runActivity, updateActivity, beginToolActivity } =
             await import('@libs/core/infrastructure/activity/activity-registry');
