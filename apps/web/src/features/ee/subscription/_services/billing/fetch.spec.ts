@@ -180,3 +180,32 @@ describe("getTrialTerms", () => {
         await expect(getTrialTerms()).rejects.toBe(error);
     });
 });
+
+describe("getOrganizationMemberLabels", () => {
+    beforeEach(() => {
+        authorizedFetchMock.mockReset();
+    });
+
+    it("requests every 25-ID batch at once and keeps the labels of those that answered", async () => {
+        const pending: Array<(value: unknown) => void> = [];
+        authorizedFetchMock.mockImplementation(
+            () =>
+                new Promise((resolve, reject) =>
+                    pending.push(pending.length === 1 ? reject : resolve),
+                ),
+        );
+        const { getOrganizationMemberLabels } = await import("./fetch");
+        const ids = Array.from({ length: 30 }, (_, i) => `id-${i}`);
+
+        const labels = getOrganizationMemberLabels({ teamId: "team-1", ids });
+        await Promise.resolve();
+
+        expect(authorizedFetchMock).toHaveBeenCalledTimes(2);
+        expect(
+            authorizedFetchMock.mock.calls[1][1].params.ids.split(","),
+        ).toHaveLength(5);
+        pending[0]({ "id-0": "Ada", "id-1": 7 });
+        pending[1](new Error("502"));
+        await expect(labels).resolves.toEqual({ "id-0": "Ada" });
+    });
+});
