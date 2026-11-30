@@ -390,6 +390,33 @@ const skip = process.env.SKIP_INTEGRATION === 'true';
             });
         });
 
+        it('a reconnect that kept the tokens but changed client settings keeps them through a queued refresh', async () => {
+            if (!admin) return;
+            const a = await pod();
+            await seed(a, {});
+            const queued = await a.oauth.getOAuthState(ORG, INT);
+            await a.oauth.saveOAuthState(
+                ORG,
+                INT,
+                MCPIntegrationOAuthStatus.ACTIVE,
+                { ...queued, clientId: 'client-reconnected' } as any,
+            );
+
+            const result = await (a.oauth as any).refreshLocked(
+                a.ds.getRepository(MCPIntegrationOAuthEntity),
+                ORG,
+                INT,
+                queued,
+                true,
+            );
+
+            expect(result.outcome).toBe('refreshed');
+            expect(await a.oauth.getOAuthState(ORG, INT)).toMatchObject({
+                clientId: 'client-reconnected',
+                tokens: { accessToken: 'a2', refreshToken: 'r2' },
+            });
+        });
+
         it('as many grants refreshing at once as the pool has connections all finish', async () => {
             if (!admin) return;
             const a = await pod(2);
