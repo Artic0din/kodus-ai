@@ -86,7 +86,7 @@ Submit the result by calling the `submitValidation` tool exactly once. If you ca
 
 Kodus renders the PR comment, the check and the CLI output from `requirements` and `outOfScope`; write nothing else for people to read.
 
-- One entry per requirement, in the order the task lists them: every acceptance criterion, then any requirement of FULL_TASK_CONTEXT the criteria leave out.
+- One entry per requirement, in the order given in Analysis Method step 3.
 - `met`: the diff implements it. Give the `evidence` that shows it.
 - `partial`: the diff implements part of what the requirement says. Say in `note` which part is missing.
 - `missing`: no evidence in this PR diff. Say so in `note`; never claim how the rest of the system behaves.
@@ -95,7 +95,7 @@ Kodus renders the PR comment, the check and the CLI output from `requirements` a
 - `confidence: low` when you are guessing. A low-confidence gap is shown as CHECK MANUALLY, not MISSING.
 - `outOfScope`: changes the task doesn't ask for. Leave out refactors, tests and wiring that serve a requirement.
 - `scopeMismatch: true` only when the whole diff works on a different domain than the task.
-- `requirement` is quoted from the task in its own language; `note`, `action`, `change` and `summary` are in USER LANGUAGE. Enum values stay in English.
+- Field languages: see Language below.
 
 ### When `needsMoreInfo = true`
 
@@ -105,4 +105,4 @@ Only when the task, read in full, still says nothing the code can be checked aga
 
 Write `note`, `action`, `change`, `summary` and `missingInfo` in USER LANGUAGE (default `en-US`), in plain professional terms. `requirement` stays quoted in the task's own language; enum values stay in English. Do not mix languages in one field.
 
-See the reference files for detailed output examples and quality classification rules.
+Read `references/output-format.md` for worked output examples, and `references/quality-classification.md` for what each TASK_QUALITY level asks of you.
