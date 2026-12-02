@@ -2,8 +2,53 @@ import { ClaimConflictError } from '../domain/errors/claim-conflict.error';
 import { RecordedJobFailure } from '../domain/errors/recorded-job-failure.error';
 import { runWithTimeout } from './run-with-timeout';
 import { JobProcessorRouterService } from './job-processor-router.service';
+import { WORKFLOW_JOB_QUEUE_ARGUMENTS } from './workflow-queue-arguments';
 import { SlicePreemptedError } from '@libs/core/workflow/domain/errors/slice-preempted.error';
 import { WorkflowType } from '@libs/core/workflow/domain/enums/workflow-type.enum';
+
+it('gives full AST builds their extended deadline and leaves time to acknowledge', async () => {
+    jest.useFakeTimers();
+    try {
+        const jobs = {
+            findOne: jest.fn().mockResolvedValue({
+                workflowType: WorkflowType.AST_GRAPH_BUILD,
+            }),
+            update: jest.fn().mockResolvedValue(undefined),
+        };
+        let capturedSignal: AbortSignal | undefined;
+        const fullBuild = {
+            process: (_jobId: string, signal: AbortSignal) => {
+                capturedSignal = signal;
+                return new Promise<void>(() => {});
+            },
+        };
+        const unused = {} as never;
+        const router = new JobProcessorRouterService(
+            jobs as never,
+            unused,
+            unused,
+            unused,
+            fullBuild as never,
+            unused,
+            unused,
+            unused,
+        );
+        const job = router.process('job-1');
+        const failure = expect(job).rejects.toThrow('timeout after 1380000ms');
+        await jest.advanceTimersByTimeAsync(22 * 60_000);
+        expect(capturedSignal?.aborted).toBe(false);
+        await jest.advanceTimersByTimeAsync(60_000);
+        expect(capturedSignal?.aborted).toBe(true);
+        await failure;
+        expect(
+            WORKFLOW_JOB_QUEUE_ARGUMENTS['workflow.jobs.ast_graph_build.queue'][
+                'x-consumer-timeout'
+            ],
+        ).toBeGreaterThanOrEqual(25 * 60_000);
+    } finally {
+        jest.useRealTimers();
+    }
+});
 
 describe('runWithTimeout (router core)', () => {
     afterEach(() => {

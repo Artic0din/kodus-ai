@@ -1,7 +1,10 @@
 import { ClaimConflictError } from '@libs/core/workflow/domain/errors/claim-conflict.error';
 
 export const MAX_GRAPH_INCREMENTAL_FILES = 500;
-export const AST_GRAPH_BUILD_TIMEOUT_MS = 19 * 60 * 1000;
+export const AST_GRAPH_LOCAL_FULL_PARSE_TIMEOUT_MS = 18 * 60 * 1000;
+// Leave time for checkout and graph persistence around the parser.
+export const AST_GRAPH_BUILD_TIMEOUT_MS =
+    AST_GRAPH_LOCAL_FULL_PARSE_TIMEOUT_MS + 5 * 60 * 1000;
 export const AST_GRAPH_INCREMENTAL_TIMEOUT_MS = 9 * 60 * 1000;
 
 export interface GraphJobAttempt {
