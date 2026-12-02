@@ -1,4 +1,5 @@
 import {
+    AST_GRAPH_LOCAL_FULL_PARSE_TIMEOUT_MS,
     GraphJobAttempt,
     StaleGraphJobError,
 } from '@libs/code-review/domain/graph-job-attempt';
@@ -11,7 +12,7 @@ import {
     GraphWriteResult,
 } from '../../repositories/astGraph.repository';
 import { AstGraphStatus } from '../../repositories/schemas/repository.model';
-import { KodusGraphCli } from './kodus-graph-cli';
+import { KodusGraphCli, KODUS_GRAPH_TIMEOUTS } from './kodus-graph-cli';
 
 const GRAPH_DIR = '.kodus-graph';
 const GRAPH_PATH = `${GRAPH_DIR}/graph.json`;
@@ -110,6 +111,10 @@ export class GraphIndexerService {
             const { stderr: parseStderr } = await this.cli.parseAll(sandbox, {
                 outPath: GRAPH_PATH,
                 excludePatterns: DEFAULT_EXCLUDES,
+                timeoutMs:
+                    sandbox.type === 'local'
+                        ? AST_GRAPH_LOCAL_FULL_PARSE_TIMEOUT_MS
+                        : KODUS_GRAPH_TIMEOUTS.parseAll,
                 signal,
             });
 
