@@ -10,7 +10,7 @@ jest.mock('@libs/core/log/logger', () => ({
 
 describe('full AST graph parse deadline', () => {
     it.each([
-        ['local', 20 * 60_000],
+        ['local', 18 * 60_000],
         ['e2b', 10 * 60_000],
     ] as const)(
         'allows the %s sandbox its full-build budget',
