@@ -44,6 +44,11 @@ export function fileDiffTokens(file: FileChange): number {
  */
 export const PROMPT_BUDGET_RATIO = 0.55;
 /**
+ * Maximum chunk count where a full-size model still keeps batchable
+ * low-signal files (tests, docs, styles) instead of dropping them.
+ */
+export const MAX_BATCHES_WITH_LOW_SIGNAL = 4;
+/**
  * Low-signal glob patterns dropped from changedFiles only when a large PR
  * is reviewed in non-deep mode. Tests, docs, and pure styles rarely carry
  * the kinds of findings the agent targets, and keeping them in the diff
@@ -59,6 +64,28 @@ export const LARGE_PR_AGGRESSIVE_FILTER_PATTERNS = [
     '**/*.css',
     '**/*.scss',
 ];
+
+export function isLowSignalFile(file: Pick<FileChange, 'filename'>): boolean {
+    return isFileMatchingGlob(
+        file.filename,
+        LARGE_PR_AGGRESSIVE_FILTER_PATTERNS,
+    );
+}
+
+/**
+ * Per-chunk diff budget shared by large-PR drop planning and chunk splitting so
+ * both decisions measure the exact same batch capacity.
+ */
+export function computeChunkDiffBudget(
+    promptBudget: number,
+    overheadTokens: number,
+    contextWindow: number,
+): number {
+    return Math.max(
+        promptBudget - overheadTokens,
+        Math.floor(contextWindow * 0.3),
+    );
+}
 
 /**
  * Preflight guard: when the prompt without any diff (system prompt, tool
@@ -128,13 +155,81 @@ export function extractHunkHeaders(diff: string): string[] {
 export function applyLargePrAggressiveFilter(
     files: FileChange[],
 ): FileChange[] {
-    return files.filter(
-        (f) =>
-            !isFileMatchingGlob(
-                f.filename,
-                LARGE_PR_AGGRESSIVE_FILTER_PATTERNS,
-            ),
+    return files.filter((f) => !isLowSignalFile(f));
+}
+
+export interface LargePrLowSignalDropPlan {
+    keptFiles: FileChange[];
+    droppedFiles: FileChange[];
+}
+
+/**
+ * Decide which low-signal files to drop on a full-size model when a PR exceeds
+ * the single-batch prompt budget:
+ * 1. Always drop low-signal files whose individual diff exceeds
+ *    `chunkDiffBudget` (they cannot fit in a batch on their own).
+ * 2. Keep remaining low-signal files when batching covers the PR within
+ *    `maxBatchesWithLowSignal` batches, or when dropping them would neither
+ *    leave any files nor reduce the batch count.
+ */
+export function planLargePrLowSignalDrop(
+    files: FileChange[],
+    chunkDiffBudget: number,
+    maxBatchesWithLowSignal = MAX_BATCHES_WITH_LOW_SIGNAL,
+): LargePrLowSignalDropPlan {
+    const oversizedDropped: FileChange[] = [];
+    const afterOversized: FileChange[] = [];
+
+    for (const file of files) {
+        if (isLowSignalFile(file) && fileDiffTokens(file) > chunkDiffBudget) {
+            oversizedDropped.push(file);
+        } else {
+            afterOversized.push(file);
+        }
+    }
+
+    const remainingLowSignal = afterOversized.filter((f) => isLowSignalFile(f));
+    if (remainingLowSignal.length === 0) {
+        return {
+            keptFiles: afterOversized,
+            droppedFiles: oversizedDropped,
+        };
+    }
+
+    const batchesWithLowSignal = chunkFilesByTokenBudget(
+        afterOversized,
+        chunkDiffBudget,
     );
+    if (batchesWithLowSignal.length <= maxBatchesWithLowSignal) {
+        return {
+            keptFiles: afterOversized,
+            droppedFiles: oversizedDropped,
+        };
+    }
+
+    const withoutLowSignal = afterOversized.filter((f) => !isLowSignalFile(f));
+    if (withoutLowSignal.length === 0) {
+        return {
+            keptFiles: afterOversized,
+            droppedFiles: oversizedDropped,
+        };
+    }
+
+    const batchesWithoutLowSignal = chunkFilesByTokenBudget(
+        withoutLowSignal,
+        chunkDiffBudget,
+    );
+    if (batchesWithoutLowSignal.length < batchesWithLowSignal.length) {
+        return {
+            keptFiles: withoutLowSignal,
+            droppedFiles: [...oversizedDropped, ...remainingLowSignal],
+        };
+    }
+
+    return {
+        keptFiles: afterOversized,
+        droppedFiles: oversizedDropped,
+    };
 }
 
 export function chunkFilesByTokenBudget(

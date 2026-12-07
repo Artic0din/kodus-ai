@@ -217,7 +217,9 @@ describe("ReviewNotices — each loss under its own cause", () => {
         );
 
         expect(
-            screen.getAllByText("Low-signal files (tests, docs, styles) dropped"),
+            screen.getAllByText(
+                "Low-signal files (tests, docs, styles) dropped",
+            ),
         ).toHaveLength(1);
         const item = screen
             .getByText("Low-signal files (tests, docs, styles) dropped")

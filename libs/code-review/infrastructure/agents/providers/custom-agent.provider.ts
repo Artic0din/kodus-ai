@@ -382,6 +382,11 @@ export class CustomAgentProvider extends BaseCodeReviewAgentProvider {
         return this.agent.name;
     }
 
+    /** Custom agents own their file scope (e.g. tests or docs); never drop low-signal files. */
+    protected shouldDropLowSignalFiles(): boolean {
+        return false;
+    }
+
     protected getCategoryLabel(): string {
         return LabelType.CUSTOM_AGENT;
     }

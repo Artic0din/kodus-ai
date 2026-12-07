@@ -1330,14 +1330,51 @@ export const ReviewNotices = ({ warnings }: { warnings: ReviewWarning[] }) => {
  * repository checkout, no call graph, findings or rules that were dropped.
  * Each line names what was lost; none of it is shown on the pull request.
  */
+const formatMergedDegradedDetail = (
+    entries: Array<{ detail: string; agentNames: string[] }>,
+): string | undefined => {
+    if (entries.length === 0) return undefined;
+    if (entries.length === 1) return entries[0].detail;
+    return entries
+        .map(({ detail, agentNames }) => {
+            if (agentNames.length === 0) return detail;
+            const prefix = `${agentNames.join("/")}: `;
+            return detail.startsWith(prefix) ? detail : `${prefix}${detail}`;
+        })
+        .join(", ");
+};
+
 const ReviewDegradedNotice = ({ warnings }: { warnings: ReviewWarning[] }) => {
-    const seen = new Set<string>();
-    const unique = warnings.filter((w) => {
-        const key = `${w.kind}::${w.detail ?? ""}`;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-    });
+    const grouped = new Map<
+        string,
+        { head: ReviewWarning; details: Map<string, string[]> }
+    >();
+
+    for (const w of warnings) {
+        const key = `${w.kind}::${w.reason ?? ""}`;
+        let group = grouped.get(key);
+        if (!group) {
+            group = { head: w, details: new Map() };
+            grouped.set(key, group);
+        }
+        if (w.detail) {
+            const agents = group.details.get(w.detail) ?? [];
+            if (w.agentName && !agents.includes(w.agentName)) {
+                agents.push(w.agentName);
+            }
+            group.details.set(w.detail, agents);
+        }
+    }
+
+    const unique = Array.from(grouped.values()).map(({ head, details }) => ({
+        ...head,
+        detail: formatMergedDegradedDetail(
+            Array.from(details.entries(), ([detail, agentNames]) => ({
+                detail,
+                agentNames,
+            })),
+        ),
+    }));
     return (
         <div className="border-warning/30 bg-warning/5 mb-4 rounded-lg border p-3">
             <div className="mb-2 flex items-center gap-2">

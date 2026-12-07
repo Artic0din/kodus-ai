@@ -9,10 +9,12 @@ import { estimateTextTokens } from '@libs/llm/token-estimate';
 import {
     assertContextWindowFitsOverhead,
     chunkFilesByTokenBudget,
+    computeChunkDiffBudget,
     estimateDiffTokens,
     estimatePromptTokens,
     extractHunkHeaders,
     normalizeFilenameForTier,
+    planLargePrLowSignalDrop,
 } from '@libs/code-review/infrastructure/agents/collaborators/context-fit-planner';
 
 const file = (filename: string, patch: string): any => ({ filename, patch });
@@ -133,6 +135,105 @@ describe('context-fit-planner', () => {
             expect(estimatePromptTokens([f], 5_000)).toBe(
                 estimateDiffTokens([f]) + 5_000,
             );
+        });
+    });
+
+    describe('computeChunkDiffBudget', () => {
+        it('uses promptBudget minus overhead when above the 30% window floor', () => {
+            expect(computeChunkDiffBudget(110_000, 10_000, 200_000)).toBe(
+                100_000,
+            );
+        });
+
+        it('falls back to 30% of contextWindow when overhead leaves less room', () => {
+            expect(computeChunkDiffBudget(70_000, 50_000, 128_000)).toBe(
+                38_400,
+            );
+        });
+    });
+
+    describe('planLargePrLowSignalDrop', () => {
+        it('drops a single low-signal file that exceeds chunkDiffBudget', () => {
+            const prod = file('src/a.ts', textOf(20));
+            const hugeSpec = file('src/a.spec.ts', textOf(120));
+            const smallTest = file('src/b.test.ts', textOf(15));
+
+            const plan = planLargePrLowSignalDrop(
+                [prod, hugeSpec, smallTest],
+                100,
+            );
+
+            expect(plan.droppedFiles.map((f) => f.filename)).toEqual([
+                'src/a.spec.ts',
+            ]);
+            expect(plan.keptFiles.map((f) => f.filename)).toEqual([
+                'src/a.ts',
+                'src/b.test.ts',
+            ]);
+        });
+
+        it('keeps batchable low-signal files when total batches stay within the threshold', () => {
+            const files = [
+                file('src/a.ts', textOf(60)),
+                file('src/b.ts', textOf(60)),
+                file('src/a.test.ts', textOf(50)),
+                file('docs/readme.md', textOf(20)),
+                file('src/styles.css', textOf(20)),
+            ];
+
+            const plan = planLargePrLowSignalDrop(files, 100, 4);
+
+            expect(plan.droppedFiles).toEqual([]);
+            expect(plan.keptFiles).toEqual(files);
+        });
+
+        it('drops remaining low-signal files when keeping them pushes past the batch cap and dropping reduces batches', () => {
+            const files = [
+                file('src/a.ts', textOf(60)),
+                file('src/b.ts', textOf(60)),
+                file('src/c.ts', textOf(60)),
+                file('src/a.test.ts', textOf(60)),
+                file('src/b.test.ts', textOf(60)),
+            ];
+
+            const plan = planLargePrLowSignalDrop(files, 100, 4);
+
+            expect(plan.droppedFiles.map((f) => f.filename)).toEqual([
+                'src/a.test.ts',
+                'src/b.test.ts',
+            ]);
+            expect(plan.keptFiles.map((f) => f.filename)).toEqual([
+                'src/a.ts',
+                'src/b.ts',
+                'src/c.ts',
+            ]);
+        });
+
+        it('keeps remaining low-signal files when dropping them does not reduce the batch count', () => {
+            const files = [
+                file('src/a.ts', textOf(80)),
+                file('src/b.ts', textOf(80)),
+                file('src/c.ts', textOf(80)),
+                file('src/d.ts', textOf(80)),
+                file('src/e.ts', textOf(80)),
+                file('docs/note.md', textOf(5)),
+            ];
+
+            const plan = planLargePrLowSignalDrop(files, 100, 4);
+
+            expect(plan.droppedFiles).toEqual([]);
+            expect(plan.keptFiles).toEqual(files);
+        });
+
+        it('does not wipe out an all-low-signal PR when batch count exceeds the threshold', () => {
+            const files = Array.from({ length: 5 }, (_, i) =>
+                file(`src/f${i}.spec.ts`, textOf(80)),
+            );
+
+            const plan = planLargePrLowSignalDrop(files, 100, 4);
+
+            expect(plan.droppedFiles).toEqual([]);
+            expect(plan.keptFiles).toEqual(files);
         });
     });
 });

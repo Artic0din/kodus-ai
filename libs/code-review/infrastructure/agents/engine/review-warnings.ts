@@ -368,10 +368,11 @@ export function buildKodyRulesPartialWarning(params: {
  * end-review comment would render the same `PROMPT_COMPACTED` notice 4
  * times (bug + security + performance + kody-rules).
  *
- * Kody Rules partial reviews also group by reason so a missed deadline
- * and a failed shard remain distinguishable. Within a group,
- * `detail` strings are deduped and comma-joined, and `agentName` is
- * cleared because the warning is no longer agent-specific.
+ * Small-context-window warnings and provider-fallback warnings stay keyed
+ * per model/window so multi-model fidelity and failover notices remain
+ * distinct. All other warnings group by `(kind, reason)` so multi-agent runs
+ * across different models collapse into one notice; when merged entries carry
+ * distinct details, each detail is preserved without dropping information.
  *
  * Order is preserved by first occurrence so the user sees them in the
  * order strategies fired.
@@ -382,29 +383,37 @@ export function dedupReviewWarnings(
     if (warnings.length === 0) return [];
 
     const byKey = new Map<string, ReviewWarning>();
-    const detailsByKey = new Map<string, string[]>();
+    const detailsByKey = new Map<string, Map<string, string[]>>();
 
     for (const w of warnings) {
-        const group =
-            w.kind === 'KODY_RULES_PARTIAL' ? `${w.kind}::${w.reason}` : w.kind;
-        const key = `${group}::${w.modelName}::${w.contextWindowTokens}`;
+        const key =
+            w.reason === 'small_context_window' ||
+            w.kind === 'PROVIDER_FALLBACK'
+                ? `${w.kind}::${w.modelName}::${w.contextWindowTokens}`
+                : `${w.kind}::${w.reason}`;
         const existing = byKey.get(key);
         if (!existing) {
             byKey.set(key, {
                 ...w,
                 ...(w.ruleTitles ? { ruleTitles: [...w.ruleTitles] } : {}),
             });
-            if (w.detail) detailsByKey.set(key, [w.detail]);
+            const details = new Map<string, string[]>();
+            if (w.detail) {
+                details.set(w.detail, w.agentName ? [w.agentName] : []);
+            }
+            detailsByKey.set(key, details);
             continue;
         }
         // Merging a second occurrence: warning is no longer agent-specific.
         existing.agentName = undefined;
         if (w.detail) {
-            const seen = detailsByKey.get(key) ?? [];
-            if (!seen.includes(w.detail)) {
-                seen.push(w.detail);
-                detailsByKey.set(key, seen);
+            const seen = detailsByKey.get(key) ?? new Map<string, string[]>();
+            const agents = seen.get(w.detail) ?? [];
+            if (w.agentName && !agents.includes(w.agentName)) {
+                agents.push(w.agentName);
             }
+            seen.set(w.detail, agents);
+            detailsByKey.set(key, seen);
         }
         // Titles union, not overwrite: a rule skipped by a second emitter has
         // to stay named in the PR comment.
@@ -420,8 +429,24 @@ export function dedupReviewWarnings(
     // Stitch comma-joined details back onto the surviving entries.
     for (const [key, entry] of byKey) {
         const details = detailsByKey.get(key);
-        if (details && details.length > 0) {
-            entry.detail = details.join(', ');
+        if (details && details.size > 0) {
+            const pairs = Array.from(details.entries());
+            if (
+                pairs.length === 1 ||
+                entry.reason === 'small_context_window'
+            ) {
+                entry.detail = pairs.map(([detail]) => detail).join(', ');
+            } else {
+                entry.detail = pairs
+                    .map(([detail, agents]) => {
+                        if (agents.length === 0) return detail;
+                        const prefix = `${agents.join('/')}: `;
+                        return detail.startsWith(prefix)
+                            ? detail
+                            : `${prefix}${detail}`;
+                    })
+                    .join(', ');
+            }
         }
     }
 
