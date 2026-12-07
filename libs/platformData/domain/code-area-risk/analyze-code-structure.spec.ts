@@ -5,23 +5,19 @@ import {
 
 describe('analyzeCodeStructure', () => {
     it.each([
-        'types.d.ts',
-        'types.d.mts',
-        'types.d.cts',
-        'TYPES.D.MTS',
-        'stubs.pyi',
-        'proto.pb.go',
-        'schema_generated.go',
+        ['types.d.ts', 'export declare function example(): void;'],
+        ['types.d.mts', 'export declare function example(): void;'],
+        ['types.d.cts', 'export declare function example(): void;'],
+        ['TYPES.D.MTS', 'export declare function example(): void;'],
+        ['stubs.pyi', 'def example():\n    return 1\n'],
+        ['proto.pb.go', 'package p\nfunc example() {}\n'],
+        ['schema_generated.go', 'package p\nfunc example() {}\n'],
+        ['pkg/zz_generated.deepcopy.go', 'package p\nfunc example() {}\n'],
     ])(
         'excludes declaration and generated file %s without parsing',
-        async (filePath) => {
+        async (filePath, content) => {
             expect(supportsCodeStructureAnalysis(filePath)).toBe(false);
-            expect(
-                await analyzeCodeStructure(
-                    filePath,
-                    'export declare function example(): void;',
-                ),
-            ).toBeNull();
+            expect(await analyzeCodeStructure(filePath, content)).toBeNull();
         },
     );
 
@@ -173,6 +169,11 @@ func (w Worker) Run(a, b, c, d bool) int {
         const result = await analyzeCodeStructure(
             'src/Service.php',
             `<?php
+class Service {
+    public function handle($x) {
+        return $x + 1;
+    }
+}
 function deep($a, $b, $c, $d) {
     if ($a) {
         if ($b) {
@@ -190,7 +191,7 @@ function deep($a, $b, $c, $d) {
         );
 
         expect(result).toEqual({
-            functions: 2,
+            functions: 3,
             functionsNeedingAttention: 1,
         });
     });

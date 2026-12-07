@@ -56,7 +56,11 @@ const TREE_SITTER_LANGUAGES: readonly TreeSitterLanguageSpec[] = [
         id: 'go',
         wasmName: 'tree-sitter-go.wasm',
         extensions: /\.go$/i,
-        excludePatterns: [/\.pb\.go$/i, /_generated\.go$/i],
+        excludePatterns: [
+            /\.pb\.go$/i,
+            /_generated\.go$/i,
+            /(?:^|\/)zz_generated\.[^/]+\.go$/i,
+        ],
         functionNodes: new Set([
             'function_declaration',
             'method_declaration',
