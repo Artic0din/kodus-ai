@@ -96,6 +96,72 @@ describe('dedupReviewWarnings', () => {
         expect(out).toHaveLength(1);
         expect(out[0].agentName).toBeUndefined();
     });
+
+    it('collapses multi-model non-small-window warnings by (kind, reason) while keeping distinct agent counts', () => {
+        const out = dedupReviewWarnings([
+            {
+                kind: 'LOW_SIGNAL_FILES_DROPPED',
+                reason: 'large_pr',
+                contextWindowTokens: 128_000,
+                modelName: 'deepseek/deepseek-v4.1-flash',
+                detail: '4 files dropped (tests/md/css) to fit a large pull request',
+                agentName: 'generalist',
+            },
+            {
+                kind: 'LOW_SIGNAL_FILES_DROPPED',
+                reason: 'large_pr',
+                contextWindowTokens: 200_000,
+                modelName: 'stealth/tinsel-alpha:free',
+                detail: '2 files dropped (tests/md/css) to fit a large pull request',
+                agentName: 'kody-rules',
+            },
+            w('PROMPT_COMPACTED', {
+                modelName: 'llama-a',
+                contextWindowTokens: 16_000,
+            }),
+            w('PROMPT_COMPACTED', {
+                modelName: 'llama-b',
+                contextWindowTokens: 32_000,
+            }),
+        ]);
+
+        const dropped = out.filter((x) => x.kind === 'LOW_SIGNAL_FILES_DROPPED');
+        expect(dropped).toHaveLength(1);
+        expect(dropped[0].agentName).toBeUndefined();
+        expect(dropped[0].detail).toContain('generalist');
+        expect(dropped[0].detail).toContain('4 files dropped');
+        expect(dropped[0].detail).toContain('kody-rules');
+        expect(dropped[0].detail).toContain('2 files dropped');
+
+        const compacted = out.filter((x) => x.kind === 'PROMPT_COMPACTED');
+        expect(compacted).toHaveLength(2);
+    });
+
+    it('collapses multi-model non-small-window warnings with identical detail into one clean detail', () => {
+        const out = dedupReviewWarnings([
+            {
+                kind: 'LOW_SIGNAL_FILES_DROPPED',
+                reason: 'large_pr',
+                contextWindowTokens: 128_000,
+                modelName: 'deepseek/deepseek-v4.1-flash',
+                detail: '4 files dropped (tests/md/css) to fit a large pull request',
+                agentName: 'generalist',
+            },
+            {
+                kind: 'LOW_SIGNAL_FILES_DROPPED',
+                reason: 'large_pr',
+                contextWindowTokens: 200_000,
+                modelName: 'stealth/tinsel-alpha:free',
+                detail: '4 files dropped (tests/md/css) to fit a large pull request',
+                agentName: 'kody-rules',
+            },
+        ]);
+
+        expect(out).toHaveLength(1);
+        expect(out[0].detail).toBe(
+            '4 files dropped (tests/md/css) to fit a large pull request',
+        );
+    });
 });
 
 describe('buildProviderFallbackWarning', () => {
@@ -129,6 +195,24 @@ describe('buildProviderFallbackWarning', () => {
         expect(out).toHaveLength(1);
         expect(out[0].kind).toBe('PROVIDER_FALLBACK');
         expect(out[0].agentName).toBeUndefined();
+    });
+
+    it('keeps fallback notices for different used models separate', () => {
+        const out = dedupReviewWarnings([
+            buildProviderFallbackWarning({
+                failedModel: 'main',
+                usedModel: 'fb-a',
+                agentName: 'generalist',
+            }),
+            buildProviderFallbackWarning({
+                failedModel: 'main',
+                usedModel: 'fb-b',
+                agentName: 'kody-rules',
+            }),
+        ]);
+        expect(out.filter((x) => x.kind === 'PROVIDER_FALLBACK')).toHaveLength(
+            2,
+        );
     });
 });
 
@@ -215,6 +299,28 @@ describe('losses a review used to record only in its logs (#2066)', () => {
         expect(withCause.reason).toBe('sandbox_unavailable');
         expect(withCause.detail).toContain(generic.detail);
         expect(withCause.detail).toContain('Teams and Enterprise');
+    });
+
+    it('appends the sanitized cause to CALLGRAPH_FAILED detail when provided and keeps the default otherwise', () => {
+        const generic = buildCallGraphFailedWarning({ modelName: 'gpt-4.1' });
+        const blankCause = buildCallGraphFailedWarning({
+            modelName: 'gpt-4.1',
+            cause: '   ',
+        });
+        const withCause = buildCallGraphFailedWarning({
+            modelName: 'gpt-4.1',
+            cause: 'kodus-graph context timed out',
+        });
+
+        expect(generic.kind).toBe('CALLGRAPH_FAILED');
+        expect(generic.reason).toBe('callgraph_failed');
+        expect(generic.detail).toBe(
+            'the call graph could not be built, so the review ran without knowing who calls the changed code',
+        );
+        expect(blankCause.detail).toBe(generic.detail);
+        expect(withCause.detail).toBe(
+            `${generic.detail}. kodus-graph context timed out`,
+        );
     });
 
     it('names each loss with its own cause, not a small context window', () => {

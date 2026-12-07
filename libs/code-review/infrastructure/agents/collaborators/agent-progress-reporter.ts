@@ -10,10 +10,16 @@ import type { AgentProgressEvent } from '@libs/code-review/infrastructure/agents
 
 type ProgressBase = Pick<
     AgentProgressEvent,
-    'agentName' | 'agentCategory' | 'agentReplicaIndex' | 'agentReplicaTotal'
+    | 'agentName'
+    | 'agentCategory'
+    | 'agentReplicaIndex'
+    | 'agentReplicaTotal'
+    | 'batchIndex'
+    | 'batchTotal'
 >;
 
-type ProgressPayload = Omit<AgentProgressEvent, keyof ProgressBase>;
+type ProgressPayload = Omit<AgentProgressEvent, keyof ProgressBase> &
+    Partial<Pick<ProgressBase, 'batchIndex' | 'batchTotal'>>;
 
 export class AgentProgressReporter {
     constructor(
@@ -24,6 +30,13 @@ export class AgentProgressReporter {
     ) {}
 
     send(payload: ProgressPayload): void {
-        this.emit?.({ ...this.base, ...payload });
+        const batchIndex = payload.batchIndex ?? this.base.batchIndex;
+        const batchTotal = payload.batchTotal ?? this.base.batchTotal;
+        this.emit?.({
+            ...this.base,
+            ...payload,
+            ...(batchIndex !== undefined && { batchIndex }),
+            ...(batchTotal !== undefined && { batchTotal }),
+        });
     }
 }

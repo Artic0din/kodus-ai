@@ -52,4 +52,43 @@ describe('AgentReviewStage — agent timeline labels', () => {
             }),
         ).toBe('Performance Agent — investigating...');
     });
+
+    it('keys batched built-in and custom agents uniformly and strips trailing batch suffix from custom agent slugs', () => {
+        const customBatchStart = {
+            agentName: 'kodus-custom-agent-ledger-rules',
+            agentCategory: 'custom_agent',
+            status: 'batch_started',
+            batchIndex: 1,
+            batchTotal: 2,
+            batchFiles: 3,
+        };
+        const customRecursiveStart = {
+            agentName: 'kodus-custom-agent-ledger-rules batch 1/2',
+            agentCategory: 'custom_agent',
+            status: 'started',
+            batchIndex: 1,
+            batchTotal: 2,
+        };
+        const builtinBatch = {
+            agentName: 'kodus-generalist-review-agent',
+            agentCategory: 'generalist',
+            status: 'investigating',
+            step: 2,
+            batchIndex: 2,
+            batchTotal: 3,
+        };
+
+        expect(stage.getAgentStageName(customBatchStart)).toBe(
+            'AgentReview::custom-agent-ledger-rules batch 1/2',
+        );
+        expect(stage.getAgentStageName(customRecursiveStart)).toBe(
+            'AgentReview::custom-agent-ledger-rules batch 1/2',
+        );
+        expect(stage.getAgentStageName(builtinBatch)).toBe(
+            'AgentReview::generalist batch 2/3',
+        );
+        expect(stage.formatAgentLabel(customRecursiveStart, names)).toBe(
+            'Ledger Rules — batch 1/2 — investigating...',
+        );
+    });
 });

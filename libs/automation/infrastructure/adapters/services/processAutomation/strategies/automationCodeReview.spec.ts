@@ -513,5 +513,32 @@ describe('AutomationCodeReviewService', () => {
                 'Automation executed successfully',
             );
         });
+
+        it.each([
+            ['success', {}, 'success'],
+            ['partial_error', { errors: [{ severity: 'partial' }] }, 'partial_error'],
+            ['error', { errors: [{ severity: 'critical' }] }, 'error'],
+            ['skipped', { statusInfo: { status: 'skipped' } }, 'skipped'],
+        ])(
+            'reconciles any lingering IN_PROGRESS stage logs when execution finishes as %s',
+            async (_case, overrides, expectedStatus) => {
+                automationExecutionService.finalizeInProgressStageLogs = jest
+                    .fn()
+                    .mockResolvedValue(1);
+                codeReviewHandlerService.handlePullRequest.mockResolvedValue(
+                    reviewResult(overrides),
+                );
+
+                await service.run!(makePayload());
+
+                expect(
+                    automationExecutionService.finalizeInProgressStageLogs,
+                ).toHaveBeenCalledWith(
+                    'execution-1',
+                    expectedStatus,
+                    expect.any(String),
+                );
+            },
+        );
     });
 });

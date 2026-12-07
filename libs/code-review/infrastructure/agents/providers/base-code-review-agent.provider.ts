@@ -18,9 +18,11 @@ import {
 import {
     PROMPT_BUDGET_RATIO,
     assertContextWindowFitsOverhead,
+    computeChunkDiffBudget,
     estimatePromptTokens,
     applyLargePrAggressiveFilter,
     chunkFilesByTokenBudget,
+    planLargePrLowSignalDrop,
 } from '@libs/code-review/infrastructure/agents/collaborators/context-fit-planner';
 import {
     buildSystemPrompt as buildSystemPromptFor,
@@ -150,6 +152,15 @@ export abstract class BaseCodeReviewAgentProvider {
      */
     protected getWarningName(runName: string): string {
         return runName;
+    }
+
+    /**
+     * Whether the built-in low-signal file filter (tests, docs, styles) may
+     * drop files for this agent. Custom agents override this to `false` so
+     * their configured scope is never stripped.
+     */
+    protected shouldDropLowSignalFiles(): boolean {
+        return true;
     }
     /**
      * Return the category-specific chunk that gets embedded in the system
@@ -319,12 +330,14 @@ export abstract class BaseCodeReviewAgentProvider {
             input = enrichedInput;
         }
 
-        // Progress events all repeat the same 4 identity fields — capture once.
+        // Progress events repeat the same identity and batch fields — capture once.
         const progress = new AgentProgressReporter(input.onAgentProgress, {
             agentName: identity.name,
             agentCategory,
             agentReplicaIndex: input.agentReplicaIndex,
             agentReplicaTotal: input.agentReplicaTotal,
+            batchIndex: input.batchIndex,
+            batchTotal: input.batchTotal,
         });
         // Heavy mode's lenses report as one "Specialist Agents" entry: once
         // when they start, once when the agent finishes.
@@ -335,6 +348,8 @@ export abstract class BaseCodeReviewAgentProvider {
                 agentCategory: SPECIALISTS_CATEGORY,
                 agentReplicaIndex: input.agentReplicaIndex,
                 agentReplicaTotal: input.agentReplicaTotal,
+                batchIndex: input.batchIndex,
+                batchTotal: input.batchTotal,
             },
         );
         let specialistsStarted = false;
@@ -510,23 +525,23 @@ export abstract class BaseCodeReviewAgentProvider {
             }
         }
 
+        const initialOverheadTokens = fixedPromptTokens(input);
         let estimatedPromptTokens = estimatePromptTokens(
             input.changedFiles,
-            fixedPromptTokens(input),
+            initialOverheadTokens,
         );
 
-        // Large-PR aggressive filter + priority tiering: when the estimated
-        // prompt already exceeds the single-batch budget AND we're not in
-        // deep mode, drop low-signal files (tests, docs, styles), then
-        // score the remaining set and mark the critical tier. Tiering lets
-        // coverage relax from "inspect every file" to "inspect criticals
-        // + 70% total", which is what actually keeps the main loop from
-        // burning steps on UI leaves in a huge PR.
+        // Large-PR filter + priority tiering: when the estimated prompt
+        // exceeds the single-batch budget AND we're not in deep mode, tier
+        // files so coverage relaxes from "inspect every file" to "inspect
+        // criticals + 70% total", and (for built-in agents only) drop
+        // low-signal files that either cannot fit in a chunk or push batching
+        // past the batch cap.
         //
         // Adaptive fit (`compact+`): drop the `reviewMode !== 'deep'`
         // gate AND the prompt-overflow gate so the low-signal filter
-        // always fires on small windows. Deep-mode small-window reviews
-        // are still better than no review at all.
+        // always fires on small windows for built-in agents. Deep-mode
+        // small-window reviews are still better than no review at all.
         let fileTiers: Map<string, CoverageTier> | undefined;
         const shouldFireFilter =
             input.changedFiles.length > 1 &&
@@ -540,11 +555,18 @@ export abstract class BaseCodeReviewAgentProvider {
         // can run a finder that answers from the diff to its step cap.
         const shouldTierFiles = shouldFireFilter;
 
-        if (shouldFireFilter) {
+        if (shouldFireFilter && this.shouldDropLowSignalFiles()) {
             const filesBefore = input.changedFiles.length;
-            const filteredFiles = applyLargePrAggressiveFilter(
-                input.changedFiles,
-            );
+            const filteredFiles = adaptiveProfile.lowSignalFilterUnconditional
+                ? applyLargePrAggressiveFilter(input.changedFiles)
+                : planLargePrLowSignalDrop(
+                      input.changedFiles,
+                      computeChunkDiffBudget(
+                          promptBudget,
+                          initialOverheadTokens,
+                          contextWindow,
+                      ),
+                  ).keptFiles;
 
             if (filteredFiles.length < filesBefore) {
                 input = { ...input, changedFiles: filteredFiles };
@@ -650,9 +672,10 @@ export abstract class BaseCodeReviewAgentProvider {
             // the same helper for the split decision) keeps the two ends
             // from drifting.
             const overheadTokens = fixedPromptTokens(input);
-            const chunkDiffBudget = Math.max(
-                promptBudget - overheadTokens,
-                Math.floor(contextWindow * 0.3),
+            const chunkDiffBudget = computeChunkDiffBudget(
+                promptBudget,
+                overheadTokens,
+                contextWindow,
             );
             // Pre-check the chunker BEFORE recursing: if it would
             // produce a single chunk containing every file (small files

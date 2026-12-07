@@ -53,14 +53,16 @@ export class GraphContextService {
             return '';
         }
 
-        const filePaths = extractFilePaths(changedFiles);
+        const filePaths = extractHeadFilePaths(changedFiles);
         if (filePaths.length === 0) {
-            this.logger.warn({
-                message: `[KODUS-GRAPH] generateContext: no file paths extracted from ${changedFiles?.length} files`,
+            this.logger.log({
+                message: `[KODUS-GRAPH] generateContext: no analyzable head code files in ${changedFiles?.length ?? 0} changed file(s), skipping`,
                 context: GraphContextService.name,
             });
             return '';
         }
+
+        const baseFilePaths = extractBaseFilePaths(changedFiles);
 
         try {
             this.logger.log({
@@ -68,16 +70,14 @@ export class GraphContextService {
                 context: GraphContextService.name,
                 metadata: { repoId, fileCount: filePaths.length },
             });
-            await this.cli.install(sandbox);
+            await this.installCli(sandbox);
 
             this.logger.log({
                 message: `[KODUS-GRAPH] Step 2/4: Parsing ${filePaths.length} changed files...`,
                 context: GraphContextService.name,
                 metadata: { files: filePaths },
             });
-            await this.cli.parseFiles(sandbox, filePaths, {
-                outPath: GRAPH_PATH,
-            });
+            await this.parseHeadFiles(sandbox, filePaths);
 
             this.logger.log({
                 message: `[KODUS-GRAPH] Step 3/4: Exporting subgraph from DB for repo ${repoId}...`,
@@ -95,16 +95,20 @@ export class GraphContextService {
                     baseBranch,
                 );
             }
+            const subgraphFiles = Array.from(
+                new Set([...baseFilePaths, ...filePaths]),
+            );
             await this.writeBaseGraphToSandbox(
                 sandbox,
                 repoId,
-                filePaths,
+                subgraphFiles,
                 repo.astGraphSha ?? undefined,
             );
 
             const diffPath = await this.writeDiffToSandbox(
                 sandbox,
                 changedFiles,
+                new Set(filePaths),
             );
             this.logger.log({
                 message: `[KODUS-GRAPH] Step 4/4: Generating prompt context with base graph...`,
@@ -153,7 +157,7 @@ export class GraphContextService {
     ): Promise<{ nodes: any[]; edges: any[] } | null> {
         if (!sandbox?.run) return null;
 
-        const filePaths = extractFilePaths(changedFiles);
+        const filePaths = extractHeadFilePaths(changedFiles);
         if (filePaths.length === 0) return null;
 
         try {
@@ -215,29 +219,32 @@ export class GraphContextService {
             return '';
         }
 
-        const filePaths = extractFilePaths(changedFiles);
+        const filePaths = extractHeadFilePaths(changedFiles);
 
         if (filePaths.length === 0) {
-            this.logger.warn({
-                message: `[KODUS-GRAPH] No file paths extracted from ${changedFiles?.length} changed files, skipping`,
+            this.logger.log({
+                message: `[KODUS-GRAPH] No analyzable head code files in ${changedFiles?.length ?? 0} changed file(s), skipping`,
                 context: GraphContextService.name,
             });
             return '';
         }
 
+        const baseFilePaths = extractBaseFilePaths(changedFiles);
+
         try {
-            await this.cli.install(sandbox);
+            await this.installCli(sandbox);
 
             const diffPath = await this.writeDiffToSandbox(
                 sandbox,
                 changedFiles,
+                new Set(filePaths),
             );
 
             let baseGraphPath: string | undefined;
-            if (baseBranch) {
+            if (baseBranch && baseFilePaths.length > 0) {
                 baseGraphPath = await this.buildBaseGraphFromGit(
                     sandbox,
-                    filePaths,
+                    baseFilePaths,
                     baseBranch,
                 );
             }
@@ -319,8 +326,7 @@ export class GraphContextService {
                     // sandbox. Parameter expansion is a pure text operation
                     // and can't be abused by filename content.
                     `for f in ${fileList}; do ` +
-                        `d="${BASE_FILES_DIR}/\${f%/*}" && ` +
-                        `mkdir -p "$d" 2>/dev/null; ` +
+                        `case "$f" in */*) mkdir -p "${BASE_FILES_DIR}/\${f%/*}" 2>/dev/null ;; esac; ` +
                         `git show ${safeBaseRef}":$f" > "${BASE_FILES_DIR}/$f" 2>/dev/null || rm -f "${BASE_FILES_DIR}/$f"; ` +
                         `done`,
                     `find ${BASE_FILES_DIR} -type f -size +0c | sed 's|^${BASE_FILES_DIR}/||' | sort`,
@@ -415,13 +421,16 @@ export class GraphContextService {
     private async writeDiffToSandbox(
         sandbox: SandboxInstance,
         changedFiles: FileChange[],
+        allowedHeadFiles?: Set<string>,
     ): Promise<string | undefined> {
         const patches: string[] = [];
         for (const file of changedFiles) {
+            if (file.status === 'removed') continue;
             const rawPatch = file.patch || file.patchWithLinesStr;
             if (!rawPatch) continue;
             const filePath = file.filename || file.previous_filename || '';
             if (!filePath) continue;
+            if (allowedHeadFiles && !allowedHeadFiles.has(filePath)) continue;
 
             let patchBody: string;
             if (file.patch) {
@@ -439,11 +448,12 @@ export class GraphContextService {
                     .join('\n');
             }
 
+            const oldPath = file.previous_filename || filePath;
             const patchNormalized = patchBody.endsWith('\n')
                 ? patchBody
                 : `${patchBody}\n`;
             patches.push(
-                `--- a/${filePath}\n+++ b/${filePath}\n${patchNormalized}`,
+                `--- a/${oldPath}\n+++ b/${filePath}\n${patchNormalized}`,
             );
         }
         if (patches.length === 0) {
@@ -470,16 +480,59 @@ export class GraphContextService {
         return `${GRAPH_DIR}/pr.diff`;
     }
 
+    private async installCli(sandbox: SandboxInstance): Promise<void> {
+        try {
+            await this.cli.install(sandbox);
+        } catch (error) {
+            if (isTimeoutError(error)) {
+                throw new Error(
+                    `kodus-graph install timed out: ${error instanceof Error ? error.message : String(error)}`,
+                    { cause: error },
+                );
+            }
+            throw error;
+        }
+    }
+
+    private async parseHeadFiles(
+        sandbox: SandboxInstance,
+        filePaths: string[],
+    ): Promise<void> {
+        try {
+            await this.cli.parseFiles(sandbox, filePaths, {
+                outPath: GRAPH_PATH,
+            });
+        } catch (error) {
+            if (isTimeoutError(error)) {
+                throw new Error(
+                    `kodus-graph parse timed out: ${error instanceof Error ? error.message : String(error)}`,
+                    { cause: error },
+                );
+            }
+            throw error;
+        }
+    }
+
     private async runContext(
         sandbox: SandboxInstance,
         filePaths: string[],
         options: { graphPath?: string; diffPath?: string },
     ): Promise<string> {
-        await this.cli.context(sandbox, filePaths, {
-            outPath: CONTEXT_OUTPUT_PATH,
-            graphPath: options.graphPath,
-            diffPath: options.diffPath,
-        });
+        try {
+            await this.cli.context(sandbox, filePaths, {
+                outPath: CONTEXT_OUTPUT_PATH,
+                graphPath: options.graphPath,
+                diffPath: options.diffPath,
+            });
+        } catch (error) {
+            if (isTimeoutError(error)) {
+                throw new Error(
+                    `kodus-graph context timed out: ${error instanceof Error ? error.message : String(error)}`,
+                    { cause: error },
+                );
+            }
+            throw error;
+        }
 
         // `kodus-graph context` writes --out on every run that exits 0, even
         // when the analysis is empty, so a read that fails here lost the graph:
@@ -498,8 +551,91 @@ export class GraphContextService {
     }
 }
 
-function extractFilePaths(changedFiles: FileChange[]): string[] {
-    return (changedFiles || [])
-        .map((f) => f.filename || f.previous_filename)
-        .filter(Boolean) as string[];
+/** Extensions parsed by `@kodus/kodus-graph@0.3.0` (`EXT_TO_LANG`). */
+const KODUS_GRAPH_EXTENSIONS = new Set([
+    '.ts',
+    '.tsx',
+    '.js',
+    '.jsx',
+    '.mjs',
+    '.cjs',
+    '.es6',
+    '.py',
+    '.rb',
+    '.go',
+    '.java',
+    '.kt',
+    '.kts',
+    '.rs',
+    '.cs',
+    '.php',
+    '.swift',
+    '.dart',
+    '.scala',
+    '.sc',
+    '.c',
+    '.h',
+    '.cc',
+    '.cpp',
+    '.cxx',
+    '.hpp',
+    '.hh',
+    '.ex',
+    '.exs',
+    '.sh',
+    '.bash',
+]);
+
+function isGraphAnalyzableFile(filePath: string): boolean {
+    const fileName = filePath.split('/').pop() ?? '';
+    const dot = fileName.lastIndexOf('.');
+    if (dot <= 0) return false;
+    return KODUS_GRAPH_EXTENSIONS.has(fileName.slice(dot).toLowerCase());
+}
+
+function extractHeadFilePaths(changedFiles: FileChange[]): string[] {
+    const seen = new Set<string>();
+    const paths: string[] = [];
+    for (const file of changedFiles || []) {
+        if (file?.status === 'removed') continue;
+        const filePath = file?.filename || file?.previous_filename;
+        if (!filePath || !isGraphAnalyzableFile(filePath) || seen.has(filePath)) {
+            continue;
+        }
+        seen.add(filePath);
+        paths.push(filePath);
+    }
+    return paths;
+}
+
+function extractBaseFilePaths(changedFiles: FileChange[]): string[] {
+    const seen = new Set<string>();
+    const paths: string[] = [];
+    const add = (filePath?: string) => {
+        if (!filePath || !isGraphAnalyzableFile(filePath) || seen.has(filePath)) {
+            return;
+        }
+        seen.add(filePath);
+        paths.push(filePath);
+    };
+    for (const file of changedFiles || []) {
+        if (!file) continue;
+        if (file.previous_filename) {
+            add(file.previous_filename);
+        }
+        if (file.status !== 'added' && file.filename) {
+            add(file.filename);
+        }
+    }
+    return paths;
+}
+
+function isTimeoutError(error: unknown): boolean {
+    if (!error || typeof error !== 'object') return false;
+    const err = error as { name?: unknown; message?: unknown };
+    if (err.name === 'TimeoutError') return true;
+    return (
+        typeof err.message === 'string' &&
+        /\btimed?\s*out\b|deadline exceeded/i.test(err.message)
+    );
 }

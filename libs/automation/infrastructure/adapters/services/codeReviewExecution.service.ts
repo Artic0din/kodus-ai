@@ -10,6 +10,19 @@ import { CodeReviewExecutionEntity } from '@libs/automation/domain/codeReviewExe
 import { CodeReviewExecution } from '@libs/automation/domain/codeReviewExecutions/interfaces/codeReviewExecution.interface';
 import { AutomationStatus } from '@libs/automation/domain/automation/enum/automation-status';
 
+const TERMINAL_AUTOMATION_STATUSES: ReadonlySet<AutomationStatus> = new Set([
+    AutomationStatus.SUCCESS,
+    AutomationStatus.ERROR,
+    AutomationStatus.PARTIAL_ERROR,
+    AutomationStatus.SKIPPED,
+]);
+
+export function isTerminalAutomationStatus(
+    status: AutomationStatus | undefined,
+): boolean {
+    return status !== undefined && TERMINAL_AUTOMATION_STATUSES.has(status);
+}
+
 @Injectable()
 export class CodeReviewExecutionService<
     T,
@@ -29,12 +42,41 @@ export class CodeReviewExecutionService<
         return this.codeReviewExecutionRepository.create(codeReviewExecution);
     }
 
-    updateById(
+    async updateById(
         uuid: string,
         data: Partial<
             Omit<CodeReviewExecution<T>, 'uuid' | 'createdAt' | 'updatedAt'>
         >,
     ): Promise<CodeReviewExecutionEntity<T> | null> {
+        if (
+            data.status === AutomationStatus.IN_PROGRESS ||
+            data.status === AutomationStatus.PENDING
+        ) {
+            const existing = await this.codeReviewExecutionRepository.findOne({
+                uuid,
+            } as any);
+            if (!existing) {
+                return null;
+            }
+            if (isTerminalAutomationStatus(existing.status)) {
+                this.logger.debug({
+                    message:
+                        'Ignoring non-terminal status regression on terminal code review execution row',
+                    context: CodeReviewExecutionService.name,
+                    metadata: {
+                        uuid,
+                        currentStatus: existing.status,
+                        attemptedStatus: data.status,
+                    },
+                });
+                return existing;
+            }
+            return this.codeReviewExecutionRepository.update(
+                { uuid, status: existing.status } as any,
+                data,
+            );
+        }
+
         return this.codeReviewExecutionRepository.update({ uuid } as any, data);
     }
 

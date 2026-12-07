@@ -31,14 +31,24 @@ const envelope = () => ({
     warnings: [],
 });
 
-const makeStage = (graph: { generateContextLegacy?: jest.Mock } = {}) => {
+const makeStage = (
+    graph: {
+        generateContext?: jest.Mock;
+        generateContextLegacy?: jest.Mock;
+        findByExternalId?: jest.Mock;
+    } = {},
+) => {
     const reviewOrchestrator = {
         execute: jest.fn().mockResolvedValue(envelope()),
     };
     const graphContext = {
-        generateContext: jest.fn(),
+        generateContext: graph.generateContext ?? jest.fn(),
         generateContextLegacy:
             graph.generateContextLegacy ?? jest.fn().mockResolvedValue(''),
+    };
+    const repositoryService = {
+        findByExternalId:
+            graph.findByExternalId ?? jest.fn().mockResolvedValue(null),
     };
     const stage = new AgentReviewStage(
         {
@@ -46,7 +56,7 @@ const makeStage = (graph: { generateContextLegacy?: jest.Mock } = {}) => {
             updateCodeReview: jest.fn(),
             updateStageLog: jest.fn(),
         } as any,
-        { findByExternalId: jest.fn().mockResolvedValue(null) } as any,
+        repositoryService as any,
         reviewOrchestrator as any,
         {
             runLLMInSpan: jest.fn(async ({ runFn }: any) => runFn?.()),
@@ -59,7 +69,7 @@ const makeStage = (graph: { generateContextLegacy?: jest.Mock } = {}) => {
             getCloneParams: jest.fn().mockResolvedValue(null),
         } as any,
     );
-    return { stage, graphContext };
+    return { stage, graphContext, repositoryService, reviewOrchestrator };
 };
 
 const sandbox = () => ({
@@ -183,6 +193,85 @@ describe('AgentReviewStage — losses the run records (#2066)', () => {
         expect(kinds(result)).toContain('CALLGRAPH_FAILED');
         expect(kinds(result)).not.toContain('SANDBOX_UNAVAILABLE');
     });
+
+    it('falls back to legacy call graph without CALLGRAPH_FAILED when repository lookup throws', async () => {
+        const legacyXml = '<CallGraph><Summary changedFunctions="1" /></CallGraph>';
+        const dbError = new Error(
+            'column RepositoryModel.ast_graph_merged_during_build does not exist',
+        );
+        const { stage, graphContext, repositoryService, reviewOrchestrator } =
+            makeStage({
+                findByExternalId: jest.fn().mockRejectedValue(dbError),
+                generateContextLegacy: jest.fn().mockResolvedValue(legacyXml),
+            });
+
+        const result = await run(
+            stage,
+            makeContext({ sandboxHandle: sandbox() }),
+        );
+
+        expect(repositoryService.findByExternalId).toHaveBeenCalled();
+        expect(graphContext.generateContextLegacy).toHaveBeenCalledTimes(1);
+        expect(graphContext.generateContext).not.toHaveBeenCalled();
+        expect(kinds(result)).not.toContain('CALLGRAPH_FAILED');
+        expect(reviewOrchestrator.execute).toHaveBeenCalledWith(
+            expect.objectContaining({ callGraph: legacyXml }),
+        );
+    });
+
+    it.each([
+        [
+            'install non-zero exit',
+            new Error('kodus-graph install failed (exit=1)'),
+            'kodus-graph install failed (exit 1)',
+        ],
+        [
+            'context non-zero exit with noisy stderr',
+            new Error(
+                'kodus-graph context failed (exit=2): token=ghp_supersecret123 fatal parse error',
+            ),
+            'kodus-graph context failed (exit 2)',
+        ],
+        [
+            'context timeout',
+            new Error('kodus-graph context timed out: Command timed out after 60000ms'),
+            'kodus-graph context timed out',
+        ],
+        [
+            'context output file unreadable',
+            new Error(
+                'kodus-graph context exited 0 but .kodus-graph/context.xml could not be read: ENOENT',
+            ),
+            'context output file could not be read',
+        ],
+        [
+            'sanitizes raw SQL or credentials on unexpected failures',
+            new Error(
+                'DatabaseError: SELECT * FROM repository WHERE secret=ghp_leaked999',
+            ),
+            'unexpected call graph error',
+        ],
+    ])(
+        'records a sanitized root cause in CALLGRAPH_FAILED detail (%s)',
+        async (_label, thrown, expectedCause) => {
+            const { stage } = makeStage({
+                generateContextLegacy: jest.fn().mockRejectedValue(thrown),
+            });
+
+            const result = await run(
+                stage,
+                makeContext({ sandboxHandle: sandbox() }),
+            );
+
+            const warning = result.reviewWarnings.find(
+                (w: any) => w.kind === 'CALLGRAPH_FAILED',
+            );
+            expect(warning).toBeDefined();
+            expect(warning.detail).toContain(expectedCause);
+            expect(warning.detail).not.toContain('ghp_');
+            expect(warning.detail).not.toContain('SELECT *');
+        },
+    );
 
     it('records nothing for a full review', async () => {
         const { stage } = makeStage();

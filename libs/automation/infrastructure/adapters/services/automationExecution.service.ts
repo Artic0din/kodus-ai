@@ -17,6 +17,7 @@ import {
 import { CodeReviewExecutionEntity } from '@libs/automation/domain/codeReviewExecutions/entities/codeReviewExecution.entity';
 import { CodeReviewExecution } from '@libs/automation/domain/codeReviewExecutions/interfaces/codeReviewExecution.interface';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
+import { isTerminalAutomationStatus } from './codeReviewExecution.service';
 
 export const PR_EXECUTION_UPDATED_EVENT = 'pr-execution.updated';
 
@@ -369,6 +370,9 @@ export class AutomationExecutionService implements IAutomationExecutionService {
                 message,
                 stageName,
                 metadata,
+                ...(isTerminalAutomationStatus(automationExecution.status) && {
+                    finishedAt: new Date(),
+                }),
             });
 
             this.emitExecutionUpdate(updatedAutomationExecution);
@@ -412,15 +416,46 @@ export class AutomationExecutionService implements IAutomationExecutionService {
             // one failing update must not reject the whole batch and mask the
             // progress of the others.
             const results = await Promise.allSettled(
-                inProgressLogs.map((log) =>
-                    this.codeReviewExecutionService.updateById(log.uuid, {
+                inProgressLogs.map((log) => {
+                    const existingMetadata =
+                        log.metadata && typeof log.metadata === 'object'
+                            ? (log.metadata as Record<string, unknown>)
+                            : undefined;
+                    const existingLabel =
+                        typeof existingMetadata?.label === 'string'
+                            ? existingMetadata.label.trim()
+                            : '';
+                    const updatedMetadata = existingLabel
+                        ? {
+                              ...existingMetadata,
+                              label: existingLabel.endsWith(`(${message})`)
+                                  ? existingLabel
+                                  : `${existingLabel} (${message})`,
+                          }
+                        : undefined;
+
+                    const payload = {
                         status,
                         message,
+                        ...(updatedMetadata && {
+                            metadata: updatedMetadata,
+                        }),
                         finishedAt: new Date(),
-                    } as any),
-                ),
+                    } as any;
+
+                    return this.codeReviewExecutionService.update(
+                        {
+                            uuid: log.uuid,
+                            status: AutomationStatus.IN_PROGRESS,
+                        } as any,
+                        payload,
+                    );
+                }),
             );
             const failed = results.filter((r) => r.status === 'rejected');
+            const updatedCount = results.filter(
+                (r) => r.status === 'fulfilled' && r.value !== null,
+            ).length;
             if (failed.length) {
                 this.logger.warn({
                     message: `finalizeInProgressStageLogs: ${failed.length}/${inProgressLogs.length} stage-log updates failed`,
@@ -429,7 +464,7 @@ export class AutomationExecutionService implements IAutomationExecutionService {
                 });
             }
 
-            return inProgressLogs.length;
+            return updatedCount;
         } catch (error) {
             this.logger.error({
                 message: 'Error finalizing in-progress stage logs',

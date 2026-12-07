@@ -68,6 +68,12 @@ import {
     SPECIALISTS_STAGE_NAME,
     SpecialistsTimeline,
 } from './specialists-timeline';
+import {
+    AgentTimelineTracker,
+    formatAgentLabel as formatAgentTimelineLabel,
+    getAgentStageName as getAgentTimelineStageName,
+    isTerminalAutomationStatus,
+} from './agent-timeline';
 import { SPECIALISTS_CATEGORY } from '@libs/code-review/infrastructure/agents/collaborators/specialist-agents';
 import type { KnowledgeCodeManagementPort } from '@libs/code-review/infrastructure/agents/knowledge/base-branch-reader';
 import {
@@ -422,6 +428,82 @@ export interface ReviewPassShared {
 interface CallGraphBuild {
     callGraph: string;
     failed: boolean;
+    cause?: string;
+}
+
+/**
+ * Map a raw call-graph error to a short, sanitized cause safe for admin-facing
+ * warnings (never echoing raw SQL, credentials, or arbitrary stderr).
+ */
+function classifyCallGraphError(err: unknown): string {
+    const obj =
+        err && typeof err === 'object'
+            ? (err as {
+                  name?: unknown;
+                  message?: unknown;
+                  exitCode?: unknown;
+                  sandboxSetup?: { operation?: unknown; exitCode?: unknown };
+              })
+            : undefined;
+
+    if (
+        obj?.sandboxSetup?.operation === 'graph-install' &&
+        typeof obj.sandboxSetup.exitCode === 'number'
+    ) {
+        return `kodus-graph install failed (exit ${obj.sandboxSetup.exitCode})`;
+    }
+
+    const message =
+        typeof obj?.message === 'string'
+            ? obj.message
+            : typeof err === 'string'
+              ? err
+              : '';
+    const isTimeout =
+        obj?.name === 'TimeoutError' ||
+        /\btimed?\s*out\b|deadline exceeded/i.test(message);
+
+    if (/context\.xml could not be read/i.test(message)) {
+        return 'context output file could not be read';
+    }
+
+    for (const step of ['install', 'parse', 'context'] as const) {
+        const exitMatch = message.match(
+            new RegExp(
+                `kodus-graph ${step}(?: --[\\w-]+)? failed \\(exit=(\\d+)\\)`,
+                'i',
+            ),
+        );
+        if (exitMatch) {
+            return `kodus-graph ${step} failed (exit ${exitMatch[1]})`;
+        }
+        if (new RegExp(`kodus-graph ${step}`, 'i').test(message)) {
+            return isTimeout
+                ? `kodus-graph ${step} timed out`
+                : `kodus-graph ${step} failed`;
+        }
+    }
+
+    const genericExit = message.match(
+        /kodus-graph.*?(?:exit(?:ed)?[=\s]+)(\d+)/i,
+    );
+    if (genericExit) {
+        return `kodus-graph failed (exit ${genericExit[1]})`;
+    }
+
+    if (isTimeout) {
+        return 'kodus-graph timed out';
+    }
+
+    if (/\benospc\b|disk full|no space left/i.test(message)) {
+        return 'sandbox disk full';
+    }
+
+    if (typeof obj?.exitCode === 'number') {
+        return `kodus-graph command failed (exit ${obj.exitCode})`;
+    }
+
+    return 'unexpected call graph error';
 }
 
 interface LinkedRepoGate {
@@ -1231,7 +1313,7 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                 repositoryId,
             };
 
-            const onAgentProgress = this.createAgentProgressCallback(
+            const agentProgress = this.createAgentProgressCallback(
                 executionUuid,
                 prNumber,
                 repositoryId,
@@ -1241,7 +1323,9 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                     ),
                 ),
                 pass.timelineTag,
+                pass.abandoned,
             );
+            const onAgentProgress = agentProgress.onAgentProgress;
 
             // Generate call graph context from AST graph in DB (via kodus-graph in E2B sandbox)
             let callGraph = '';
@@ -1285,6 +1369,7 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                     stageWarnings.push(
                         buildCallGraphFailedWarning({
                             modelName: effectiveModelName || 'unknown',
+                            cause: built.cause,
                         }),
                     );
                 }
@@ -1336,6 +1421,7 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
             );
             stageWarnings.push(...reviewKnowledge.warnings);
             let result: OrchestratorOutput;
+            let orchestratorError: unknown;
             try {
                 result = await this.reviewOrchestrator.execute({
                     ...buildOrchestratorInput(context, {
@@ -1372,12 +1458,28 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                         onCliRun: (run) => cliRuns.push(run),
                     },
                 });
+                pass.onLoopEnd?.();
+            } catch (error) {
+                orchestratorError = error;
+                throw error;
             } finally {
+                const closeStatus =
+                    orchestratorError instanceof PassAbandonedError
+                        ? AutomationStatus.SKIPPED
+                        : AutomationStatus.ERROR;
+                const closeReason =
+                    orchestratorError instanceof PassAbandonedError
+                        ? 'Review pass abandoned'
+                        : orchestratorError
+                          ? 'Agent review failed before completing'
+                          : 'Agent finished without a terminal status';
+                await agentProgress.closePending(closeStatus, closeReason);
+                await agentProgress.flush();
+                agentProgress.dispose();
                 // An Ultra run shares the PR's sandbox with the other runs:
                 // the executor releases it after the last one.
                 if (scope === 'all') void this.releaseSandbox(context);
             }
-            pass.onLoopEnd?.();
 
             // Snapshot linked-repo metadata after the review so clone status
             // (ready/failed) reflects what the agent actually used. When the
@@ -3744,9 +3846,8 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
     }
 
     /**
-     * Creates a callback that writes agent progress to the PR timeline.
-     * Each agent gets its own timeline entry (visibility: secondary).
-     * Tool calls are batched — updates happen every 5 steps, not every call.
+     * Creates a serialized, monotonic progress callback and lifecycle handles
+     * for writing per-agent and specialist traces to the PR timeline.
      */
     private createAgentProgressCallback(
         executionUuid: string | undefined,
@@ -3755,20 +3856,28 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
         customAgentNames?: ReadonlyMap<string, string>,
         /** An Ultra model's run: its entries keyed and labeled apart. */
         tag?: AgentTimelineTag,
-    ): (event: AgentProgressEvent) => void {
+        abandoned?: AbortSignal,
+    ): {
+        onAgentProgress: (event: AgentProgressEvent) => void;
+        closePending: (
+            status: AutomationStatus,
+            reason: string,
+        ) => Promise<void>;
+        flush: () => Promise<void>;
+        dispose: () => void;
+    } {
         const tagged = (label: string) =>
             tag ? `${label} · ${tag.label}` : label;
-        // Track accumulated tool calls per agent for the final entry
-        const agentToolCalls = new Map<
-            string,
-            Array<{ tool: string; args: string }>
-        >();
 
         const filter = executionUuid
             ? { uuid: executionUuid }
             : { pullRequestNumber: prNumber, repositoryId };
+
         const specialists = new SpecialistsTimeline({
             create: async (label, metadata) => {
+                if (abandoned?.aborted) {
+                    return undefined;
+                }
                 const result =
                     await this.automationExecutionService.updateCodeReview(
                         filter,
@@ -3792,53 +3901,75 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                 }),
         });
 
-        return (event: AgentProgressEvent) => {
-            if (event.agentCategory === SPECIALISTS_CATEGORY) {
-                if (executionUuid || prNumber) {
-                    void specialists.record(event);
-                }
-                return;
-            }
-            const stageName = tag
-                ? `${this.getAgentStageName(event)}::${tag.key}`
-                : this.getAgentStageName(event);
-            const label = tagged(
-                this.formatAgentLabel(event, customAgentNames),
-            );
+        const tracker = new AgentTimelineTracker(
+            {
+                create: async (stageName, data) => {
+                    if (abandoned?.aborted) {
+                        return undefined;
+                    }
+                    const result =
+                        await this.automationExecutionService.updateCodeReview(
+                            filter,
+                            { status: AutomationStatus.IN_PROGRESS },
+                            data.message,
+                            stageName,
+                            data.metadata,
+                        );
+                    const uuid = result?.stageLog?.uuid;
+                    if (uuid && isTerminalAutomationStatus(data.status)) {
+                        await this.automationExecutionService.updateStageLog(
+                            uuid,
+                            {
+                                status: data.status,
+                                message: data.message,
+                                metadata: data.metadata,
+                                finishedAt: data.finishedAt ?? new Date(),
+                            },
+                        );
+                    }
+                    return uuid;
+                },
+                update: (uuid, data) =>
+                    this.automationExecutionService.updateStageLog(uuid, data),
+            },
+            { customAgentNames, tag },
+        );
 
-            // Fire-and-forget — don't block the agent loop
-            this.writeAgentTrace(
-                executionUuid,
-                prNumber,
-                repositoryId,
-                stageName,
-                event,
-                label,
-                agentToolCalls,
-            );
+        const canWrite = Boolean(executionUuid || prNumber);
+        const closeAll = async (status: AutomationStatus, reason: string) => {
+            await Promise.all([
+                tracker.closePending(status, reason),
+                specialists.closePending(status, reason),
+            ]);
+        };
+        const onAbandoned = () => {
+            void closeAll(AutomationStatus.SKIPPED, 'Review pass abandoned');
+        };
+        abandoned?.addEventListener('abort', onAbandoned, { once: true });
+
+        return {
+            onAgentProgress: (event: AgentProgressEvent) => {
+                if (!canWrite || abandoned?.aborted) {
+                    return;
+                }
+                if (event.agentCategory === SPECIALISTS_CATEGORY) {
+                    void specialists.record(event);
+                    return;
+                }
+                void tracker.record(event);
+            },
+            closePending: closeAll,
+            flush: async () => {
+                await Promise.all([tracker.flush(), specialists.flush()]);
+            },
+            dispose: () => {
+                abandoned?.removeEventListener('abort', onAbandoned);
+            },
         };
     }
 
     private getAgentStageName(event: AgentProgressEvent): string {
-        // Custom agents share one category; keyed by it, every one of them
-        // wrote to the same timeline entry.
-        const customSlug = customAgentSlugOf(event);
-        const baseName = customSlug
-            ? `custom-agent-${customSlug}`
-            : event.agentCategory ||
-              event.agentName
-                  .replace('kodus-', '')
-                  .replace('-review-agent', '');
-
-        if (
-            event.agentReplicaTotal &&
-            event.agentReplicaTotal > 1 &&
-            event.agentReplicaIndex
-        ) {
-            return `AgentReview::${baseName}-r${event.agentReplicaIndex}`;
-        }
-
-        return `AgentReview::${baseName}`;
+        return getAgentTimelineStageName(event);
     }
 
     private formatAgentLabel(
@@ -3846,217 +3977,7 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
         /** Custom agent names by slug, so the timeline names each one. */
         customAgentNames?: ReadonlyMap<string, string>,
     ): string {
-        const name =
-            event.agentCategory ||
-            event.agentName.replace('kodus-', '').replace('-review-agent', '');
-        const customSlug = customAgentSlugOf(event);
-        const icon =
-            name === 'bug'
-                ? 'Bug'
-                : name === 'security'
-                  ? 'Security'
-                  : name === 'generalist'
-                    ? 'Generalist'
-                    : name === 'rules'
-                      ? 'Rules'
-                      : name === 'kody_rules'
-                        ? 'Rules'
-                        : 'Performance';
-        // "<icon> Agent" for the built-in agents; a custom agent by its name
-        // (it fell through to "Performance Agent" before).
-        const title = customSlug
-            ? customAgentNames?.get(customSlug) || customSlug
-            : `${icon} Agent`;
-        const replicaSuffix =
-            event.agentReplicaTotal &&
-            event.agentReplicaTotal > 1 &&
-            event.agentReplicaIndex
-                ? ` #${event.agentReplicaIndex}/${event.agentReplicaTotal}`
-                : '';
-
-        const duration = event.durationMs
-            ? `in ${Math.round(event.durationMs / 1000)}s`
-            : '';
-
-        // Batch suffix appears whenever the parent agent split the PR into
-        // multiple token-budget batches, so the timeline shows e.g.
-        // "Generalist Agent — batch 2/3 · step 5, 3 tool calls".
-        const batchSuffix =
-            event.batchTotal && event.batchTotal > 1 && event.batchIndex
-                ? ` — batch ${event.batchIndex}/${event.batchTotal}`
-                : '';
-
-        switch (event.status) {
-            case 'started':
-                return `${title}${replicaSuffix} — investigating...`;
-            case 'batch_started':
-                return `${title}${replicaSuffix}${batchSuffix} — starting (${event.batchFiles ?? 0} files)`;
-            case 'batch_completed':
-                return `${title}${replicaSuffix}${batchSuffix} — ${event.findings ?? 0} findings ${duration}`;
-            case 'investigating':
-                return `${title}${replicaSuffix}${batchSuffix} — step ${event.step}, ${event.toolCalls?.length ?? 0} tool calls`;
-            case 'completed': {
-                const suffix =
-                    event.source === 'second-chance'
-                        ? ' (recovered via second-chance)'
-                        : event.source === 'generate-object'
-                          ? ' (structured by fallback)'
-                          : '';
-                return `${title}${replicaSuffix} — ${event.findings ?? 0} findings ${duration}${suffix}`;
-            }
-            case 'error': {
-                if (event.finishReason === 'timeout') {
-                    return `${title}${replicaSuffix}${batchSuffix} — timed out after ${duration} (${event.step ?? 0} steps)`;
-                }
-                if (event.finishReason === 'max-steps') {
-                    return `${title}${replicaSuffix}${batchSuffix} — hit step limit (${event.step ?? 0} steps, no findings)`;
-                }
-                if (event.finishReason === 'no-result') {
-                    return `${title}${replicaSuffix}${batchSuffix} — stopped without submitting a result (${event.step ?? 0} steps)`;
-                }
-                // Prefer the classified sentence ("The configured model is not
-                // available on the provider…") over the raw provider string,
-                // which is often a bare status phrase like "Not Found" that
-                // tells the user nothing. Class name and raw text stay in the
-                // stage metadata for whoever needs to debug.
-                const reason =
-                    event.errorFriendlyMessage ||
-                    (event.errorMessage
-                        ? `${event.errorName ? `${event.errorName}: ` : ''}${event.errorMessage.substring(0, 180)}${event.errorMessage.length > 180 ? '…' : ''}`
-                        : '');
-                const errSummary = reason ? ` — ${reason}` : '';
-                return `${title}${replicaSuffix}${batchSuffix} — failed ${duration}${errSummary}`;
-            }
-            default:
-                return `${title}${replicaSuffix}`;
-        }
-    }
-
-    private async writeAgentTrace(
-        executionUuid: string | undefined,
-        prNumber: number | undefined,
-        repositoryId: string | undefined,
-        stageName: string,
-        event: AgentProgressEvent,
-        label: string,
-        agentToolCalls: Map<string, Array<{ tool: string; args: string }>>,
-    ): Promise<void> {
-        if (!executionUuid && !prNumber) {
-            return;
-        }
-
-        // Accumulate tool calls
-        if (event.toolCalls) {
-            const existing = agentToolCalls.get(event.agentName) || [];
-            existing.push(...event.toolCalls);
-            agentToolCalls.set(event.agentName, existing);
-        }
-
-        const status =
-            event.status === 'completed'
-                ? AutomationStatus.SUCCESS
-                : event.status === 'error'
-                  ? AutomationStatus.ERROR
-                  : AutomationStatus.IN_PROGRESS;
-
-        const metadata: Record<string, any> = {
-            visibility: 'secondary',
-            label,
-        };
-
-        // On completion/error, include full tool trace summary
-        if (event.status === 'completed' || event.status === 'error') {
-            const allCalls = agentToolCalls.get(event.agentName) || [];
-            metadata.agentTrace = {
-                category: event.agentCategory,
-                replicaIndex: event.agentReplicaIndex,
-                replicaTotal: event.agentReplicaTotal,
-                steps: event.step,
-                findings: event.findings,
-                durationMs: event.durationMs,
-                totalTokens: event.totalTokens,
-                toolCalls: allCalls.slice(-30), // Keep last 30 to avoid huge payloads
-                toolSummary: this.summarizeToolCalls(allCalls),
-                suggestionsPreview: event.suggestionsPreview,
-                coverage: event.coverage,
-                verification: event.verification,
-                anomalies: event.anomalies,
-                ...(event.status === 'error' && {
-                    error: {
-                        name: event.errorName,
-                        message: event.errorMessage,
-                        finishReason: event.finishReason,
-                    },
-                }),
-            };
-        }
-
-        const filter = executionUuid
-            ? { uuid: executionUuid }
-            : { pullRequestNumber: prNumber, repositoryId };
-
-        try {
-            // First event → create entry. Subsequent events → update existing.
-            if (event.status === 'started') {
-                await this.automationExecutionService.updateCodeReview(
-                    filter,
-                    { status },
-                    label,
-                    stageName,
-                    metadata,
-                );
-            } else {
-                // Find existing entry and update it (don't create duplicates)
-                const existing = executionUuid
-                    ? await this.automationExecutionService.findLatestStageLog(
-                          executionUuid,
-                          stageName,
-                      )
-                    : null;
-
-                if (existing) {
-                    const updateData: any = {
-                        status,
-                        message: label,
-                        metadata: { ...existing.metadata, ...metadata },
-                    };
-                    if (
-                        status === AutomationStatus.SUCCESS ||
-                        status === AutomationStatus.ERROR
-                    ) {
-                        updateData.finishedAt = new Date();
-                    }
-                    await this.automationExecutionService.updateStageLog(
-                        existing.uuid,
-                        updateData,
-                    );
-                } else if (
-                    status === AutomationStatus.SUCCESS ||
-                    status === AutomationStatus.ERROR
-                ) {
-                    // Fallback for terminal events (completed/error) that raced
-                    // ahead of 'started', or where 'started' failed to emit.
-                    // Without this, the final SUCCESS/ERROR state and agentTrace
-                    // metadata would be silently dropped.
-                    await this.automationExecutionService.updateCodeReview(
-                        filter,
-                        { status },
-                        label,
-                        stageName,
-                        metadata,
-                    );
-                }
-                // Non-terminal events (batch_started, investigating, etc.) with
-                // no existing record are silently skipped. In chunked mode,
-                // batch_started fires before the recursive execute() emits
-                // started — both are fire-and-forget, so batch_started's
-                // findLatestStageLog may run before started creates the initial
-                // record. Creating a fallback here would produce an orphaned
-                // IN_PROGRESS record that never gets updated.
-            }
-        } catch {
-            // Best effort
-        }
+        return formatAgentTimelineLabel(event, customAgentNames);
     }
 
     /**
@@ -4124,10 +4045,25 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
             if (!context.sandboxHandle?.run) {
                 return { callGraph: '', failed: false };
             }
-            const repo = await this.repositoryService.findByExternalId(
-                context.platformType,
-                String(context.repository?.id || ''),
-            );
+            let repo: Awaited<
+                ReturnType<IRepositoryService['findByExternalId']>
+            > = null;
+            try {
+                repo = await this.repositoryService.findByExternalId(
+                    context.platformType,
+                    String(context.repository?.id || ''),
+                );
+            } catch (repoErr) {
+                this.logger.warn({
+                    message: `[AGENT] Call graph repository lookup failed for PR#${context.pullRequest?.number}, falling back to legacy graph context`,
+                    context: this.stageName,
+                    error: repoErr,
+                    metadata: {
+                        platformType: context.platformType,
+                        repositoryId: String(context.repository?.id || ''),
+                    },
+                });
+            }
             const baseBranch =
                 context.sandboxHandle?.baseBranch ||
                 context.pullRequest?.base?.ref ||
@@ -4147,16 +4083,18 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                       );
             return { callGraph, failed: false };
         } catch (err) {
+            const cause = classifyCallGraphError(err);
             this.logger.warn({
                 message: `[AGENT] Call graph failed for PR#${context.pullRequest?.number}, proceeding without it`,
                 context: this.stageName,
                 error: err,
                 metadata: {
+                    cause,
                     sandboxType: context.sandboxHandle?.type,
                     hasSandbox: !!context.sandboxHandle?.run,
                 },
             });
-            return { callGraph: '', failed: true };
+            return { callGraph: '', failed: true, cause };
         }
     }
 
@@ -4517,24 +4455,6 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
         }
     }
 
-    private summarizeToolCalls(
-        calls: Array<{ tool: string; args: string }>,
-    ): Record<string, number> {
-        const summary: Record<string, number> = {};
-        for (const c of calls) {
-            summary[c.tool] = (summary[c.tool] || 0) + 1;
-        }
-        return summary;
-    }
-}
-
-/** A custom agent's run is named `kodus-custom-agent-<slug>`. */
-const CUSTOM_AGENT_RUN_PREFIX = 'kodus-custom-agent-';
-
-function customAgentSlugOf(event: AgentProgressEvent): string | undefined {
-    return event.agentName?.startsWith(CUSTOM_AGENT_RUN_PREFIX)
-        ? event.agentName.slice(CUSTOM_AGENT_RUN_PREFIX.length) || undefined
-        : undefined;
 }
 
 /** The statuses the outcome log counts as dropped by the checks. */

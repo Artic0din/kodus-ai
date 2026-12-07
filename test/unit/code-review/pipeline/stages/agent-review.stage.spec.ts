@@ -655,7 +655,7 @@ describe('AgentReviewStage', () => {
         });
     });
 
-    describe('writeAgentTrace - race condition (Bug 2)', () => {
+    describe('createAgentProgressCallback - serialized timeline trace (Bug 2)', () => {
         let mockAutomationService: any;
 
         beforeEach(() => {
@@ -666,189 +666,168 @@ describe('AgentReviewStage', () => {
         });
 
         const makeEvent = (status: string, overrides: any = {}) => ({
-            agentName: 'generalist-review-agent',
+            agentName: 'kodus-generalist-review-agent',
             agentCategory: 'generalist',
             status,
             ...overrides,
         });
 
-        it('started event should call updateCodeReview (create)', async () => {
+        it('started event creates one IN_PROGRESS row without calling findLatestStageLog', async () => {
             mockAutomationService.updateCodeReview.mockResolvedValue({
                 execution: { uuid: 'exec-1' },
                 stageLog: { uuid: 'log-1' },
             });
 
-            await (stage as any).writeAgentTrace(
+            const trace = (stage as any).createAgentProgressCallback(
                 'exec-1',
                 42,
                 'repo-1',
-                'AgentReview::generalist',
-                makeEvent('started'),
-                'Agent — investigating...',
-                new Map(),
             );
+            trace.onAgentProgress(makeEvent('started'));
+            await trace.flush();
 
-            expect(
-                mockAutomationService.updateCodeReview,
-            ).toHaveBeenCalledTimes(1);
-            expect(
-                mockAutomationService.findLatestStageLog,
-            ).not.toHaveBeenCalled();
-        });
-
-        it('non-started event with existing record should update via updateStageLog', async () => {
-            mockAutomationService.findLatestStageLog.mockResolvedValue({
-                uuid: 'existing-log-1',
-                metadata: {},
-            });
-
-            await (stage as any).writeAgentTrace(
-                'exec-1',
-                42,
-                'repo-1',
-                'AgentReview::generalist',
-                makeEvent('batch_started', {
-                    batchIndex: 1,
-                    batchTotal: 2,
-                    batchFiles: 3,
-                }),
-                'Agent batch 1/2 — starting (3 files)',
-                new Map(),
-            );
-
-            expect(
-                mockAutomationService.findLatestStageLog,
-            ).toHaveBeenCalledWith('exec-1', 'AgentReview::generalist');
-            expect(mockAutomationService.updateStageLog).toHaveBeenCalledWith(
-                'existing-log-1',
-                expect.objectContaining({ status: 'in_progress' }),
-            );
-            expect(
-                mockAutomationService.updateCodeReview,
-            ).not.toHaveBeenCalled();
-        });
-
-        it('non-started event with NO existing record should skip fallback (fix)', async () => {
-            mockAutomationService.findLatestStageLog.mockResolvedValue(null);
-
-            await (stage as any).writeAgentTrace(
-                'exec-1',
-                42,
-                'repo-1',
-                'AgentReview::generalist',
-                makeEvent('batch_started', {
-                    batchIndex: 1,
-                    batchTotal: 2,
-                    batchFiles: 3,
-                }),
-                'Agent batch 1/2 — starting (3 files)',
-                new Map(),
-            );
-
-            // After fix: no fallback creation — prevents orphaned records
-            expect(
-                mockAutomationService.updateCodeReview,
-            ).not.toHaveBeenCalled();
-            expect(mockAutomationService.updateStageLog).not.toHaveBeenCalled();
-        });
-
-        it('race condition: batch_started then started creates only one record', async () => {
-            mockAutomationService.findLatestStageLog.mockResolvedValue(null);
-            mockAutomationService.updateCodeReview.mockResolvedValue({
-                execution: { uuid: 'exec-1' },
-                stageLog: { uuid: 'log-1' },
-            });
-
-            const toolCalls = new Map();
-
-            // batch_started fires first — findLatestStageLog returns null,
-            // but after fix it skips fallback (no orphaned record)
-            await (stage as any).writeAgentTrace(
-                'exec-1',
-                42,
-                'repo-1',
-                'AgentReview::generalist',
-                makeEvent('batch_started', {
-                    batchIndex: 1,
-                    batchTotal: 2,
-                    batchFiles: 3,
-                }),
-                'Agent batch 1/2 — starting (3 files)',
-                toolCalls,
-            );
-
-            // started fires second — creates the record via updateCodeReview
-            await (stage as any).writeAgentTrace(
-                'exec-1',
-                42,
-                'repo-1',
-                'AgentReview::generalist',
-                makeEvent('started'),
-                'Agent — investigating...',
-                toolCalls,
-            );
-
-            // After fix: only 1 record created (by started), no orphan
             expect(
                 mockAutomationService.updateCodeReview,
             ).toHaveBeenCalledTimes(1);
             expect(
                 mockAutomationService.updateCodeReview.mock.calls[0][1].status,
             ).toBe('in_progress');
+            expect(
+                mockAutomationService.findLatestStageLog,
+            ).not.toHaveBeenCalled();
         });
 
-        it('terminal event (completed) with NO existing record should still create via fallback', async () => {
-            mockAutomationService.findLatestStageLog.mockResolvedValue(null);
+        it('subsequent non-terminal event updates existing row via updateStageLog', async () => {
+            mockAutomationService.updateCodeReview.mockResolvedValue({
+                execution: { uuid: 'exec-1' },
+                stageLog: { uuid: 'existing-log-1' },
+            });
+
+            const trace = (stage as any).createAgentProgressCallback(
+                'exec-1',
+                42,
+                'repo-1',
+            );
+            trace.onAgentProgress(
+                makeEvent('batch_started', {
+                    batchIndex: 1,
+                    batchTotal: 2,
+                    batchFiles: 3,
+                }),
+            );
+            trace.onAgentProgress(
+                makeEvent('investigating', {
+                    batchIndex: 1,
+                    batchTotal: 2,
+                    step: 1,
+                    toolCalls: [],
+                }),
+            );
+            await trace.flush();
+
+            expect(
+                mockAutomationService.updateCodeReview,
+            ).toHaveBeenCalledTimes(1);
+            expect(mockAutomationService.updateStageLog).toHaveBeenCalledWith(
+                'existing-log-1',
+                expect.objectContaining({ status: 'in_progress' }),
+            );
+        });
+
+        it('race condition: batch_started then started on the same batch creates only one record', async () => {
             mockAutomationService.updateCodeReview.mockResolvedValue({
                 execution: { uuid: 'exec-1' },
                 stageLog: { uuid: 'log-1' },
             });
 
-            await (stage as any).writeAgentTrace(
+            const trace = (stage as any).createAgentProgressCallback(
                 'exec-1',
                 42,
                 'repo-1',
-                'AgentReview::generalist',
-                makeEvent('completed', { findings: 5, durationMs: 3000 }),
-                'Agent — 5 findings 3.0s',
-                new Map(),
             );
+            trace.onAgentProgress(
+                makeEvent('batch_started', {
+                    batchIndex: 1,
+                    batchTotal: 2,
+                    batchFiles: 3,
+                }),
+            );
+            trace.onAgentProgress(
+                makeEvent('started', {
+                    batchIndex: 1,
+                    batchTotal: 2,
+                }),
+            );
+            await trace.flush();
 
-            // Terminal events must create a record even when no existing log found
             expect(
                 mockAutomationService.updateCodeReview,
             ).toHaveBeenCalledTimes(1);
             expect(
                 mockAutomationService.updateCodeReview.mock.calls[0][1].status,
-            ).toBe('success');
+            ).toBe('in_progress');
+            expect(
+                mockAutomationService.updateStageLog,
+            ).toHaveBeenCalledTimes(1);
         });
 
-        it('terminal event (error) with NO existing record should still create via fallback', async () => {
-            mockAutomationService.findLatestStageLog.mockResolvedValue(null);
+        it('terminal event (completed) with NO prior started creates and finalizes the row as success', async () => {
             mockAutomationService.updateCodeReview.mockResolvedValue({
                 execution: { uuid: 'exec-1' },
                 stageLog: { uuid: 'log-1' },
             });
 
-            await (stage as any).writeAgentTrace(
+            const trace = (stage as any).createAgentProgressCallback(
                 'exec-1',
                 42,
                 'repo-1',
-                'AgentReview::generalist',
+            );
+            trace.onAgentProgress(
+                makeEvent('completed', { findings: 5, durationMs: 3000 }),
+            );
+            await trace.flush();
+
+            expect(
+                mockAutomationService.updateCodeReview,
+            ).toHaveBeenCalledTimes(1);
+            expect(mockAutomationService.updateStageLog).toHaveBeenCalledWith(
+                'log-1',
+                expect.objectContaining({
+                    status: 'success',
+                    finishedAt: expect.any(Date),
+                }),
+            );
+        });
+
+        it('terminal event (error) with NO prior started creates and finalizes the row as error', async () => {
+            mockAutomationService.updateCodeReview.mockResolvedValue({
+                execution: { uuid: 'exec-1' },
+                stageLog: { uuid: 'log-1' },
+            });
+
+            const trace = (stage as any).createAgentProgressCallback(
+                'exec-1',
+                42,
+                'repo-1',
+            );
+            trace.onAgentProgress(
                 makeEvent('error', {
                     errorMessage: 'timeout',
                     finishReason: 'timeout',
                 }),
-                'Agent — failed 5.0s (timeout)',
-                new Map(),
             );
+            await trace.flush();
 
             expect(
                 mockAutomationService.updateCodeReview,
             ).toHaveBeenCalledTimes(1);
-            expect(
-                mockAutomationService.updateCodeReview.mock.calls[0][1].status,
-            ).toBe('error');
+            expect(mockAutomationService.updateStageLog).toHaveBeenCalledWith(
+                'log-1',
+                expect.objectContaining({
+                    status: 'error',
+                    finishedAt: expect.any(Date),
+                }),
+            );
         });
     });
 

@@ -765,6 +765,104 @@ describe('CustomAgentProvider — knowledge and tools', () => {
             (secrets.extraTools ?? []).map((t: any) => t.name),
         ).not.toContain('runCli');
     });
+
+    it('never drops test, doc, or style files on a large PR exceeding promptBudget', async () => {
+        resolveModelMock.mockResolvedValue({
+            byokConfig: RUN_SLOT,
+            main: {
+                role: 'main',
+                modelName: 'stealth/tinsel-alpha:free',
+                maxInputTokens: 128_000,
+            },
+        });
+        const mediumDiff = '@@ -1,1 +1,1 @@\n+' + 'a'.repeat(90_000);
+        const files = [
+            {
+                filename: 'src/service.ts',
+                patch: mediumDiff,
+                patchWithLinesStr: mediumDiff,
+            },
+            {
+                filename: 'src/service.test.ts',
+                patch: mediumDiff,
+                patchWithLinesStr: mediumDiff,
+            },
+            {
+                filename: 'docs/testing.md',
+                patch: mediumDiff,
+                patchWithLinesStr: mediumDiff,
+            },
+            {
+                filename: 'src/styles.css',
+                patch: mediumDiff,
+                patchWithLinesStr: mediumDiff,
+            },
+        ];
+
+        const out = await provider(
+            config({
+                id: 'agent-test-quality',
+                name: 'Test Quality',
+                instructions: 'Review test coverage and assertions.',
+                scope: { include: ['**/*'] },
+            }),
+        ).execute(input({ changedFiles: files }));
+
+        expect(
+            (out.warnings ?? []).filter(
+                (w) => w.kind === 'LOW_SIGNAL_FILES_DROPPED',
+            ),
+        ).toEqual([]);
+        expect(runLoopMock.mock.calls.length).toBeGreaterThanOrEqual(2);
+        const combinedPrompts = runLoopMock.mock.calls
+            .map(([params]) => `${params.systemPrompt}\n${params.userPrompt}`)
+            .join('\n');
+        for (const f of files) {
+            expect(combinedPrompts).toContain(f.filename);
+        }
+    });
+
+    it('never drops test files even on a small-window model where built-in agents drop unconditionally', async () => {
+        resolveModelMock.mockResolvedValue({
+            byokConfig: RUN_SLOT,
+            main: {
+                role: 'main',
+                modelName: 'small-model',
+                maxInputTokens: 16_000,
+            },
+        });
+        const files = [
+            {
+                filename: 'src/service.ts',
+                patch: '@@ -1,1 +1,1 @@\n+export const x = 1;',
+                patchWithLinesStr: '@@ -1,1 +1,1 @@\n+export const x = 1;',
+            },
+            {
+                filename: 'src/service.spec.ts',
+                patch: '@@ -1,1 +1,1 @@\n+expect(1).toBe(1);',
+                patchWithLinesStr: '@@ -1,1 +1,1 @@\n+expect(1).toBe(1);',
+            },
+        ];
+
+        const out = await provider(
+            config({
+                id: 'agent-test-quality',
+                name: 'Test Quality',
+                instructions: 'Review test coverage and assertions.',
+                scope: { include: ['**/*'] },
+            }),
+        ).execute(input({ changedFiles: files }));
+
+        expect(
+            (out.warnings ?? []).filter(
+                (w) => w.kind === 'LOW_SIGNAL_FILES_DROPPED',
+            ),
+        ).toEqual([]);
+        const combinedPrompts = runLoopMock.mock.calls
+            .map(([params]) => `${params.systemPrompt}\n${params.userPrompt}`)
+            .join('\n');
+        expect(combinedPrompts).toContain('src/service.spec.ts');
+    });
 });
 
 describe('buildCustomAgentPrompt', () => {
