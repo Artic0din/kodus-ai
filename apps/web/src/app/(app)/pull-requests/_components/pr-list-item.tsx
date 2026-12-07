@@ -1351,7 +1351,11 @@ const ReviewDegradedNotice = ({ warnings }: { warnings: ReviewWarning[] }) => {
     >();
 
     for (const w of warnings) {
-        const key = `${w.kind}::${w.reason ?? ""}`;
+        const key =
+            w.reason === "small_context_window" ||
+            w.kind === "PROVIDER_FALLBACK"
+                ? `${w.kind}::${w.modelName}::${w.contextWindowTokens}`
+                : `${w.kind}::${w.reason ?? ""}`;
         let group = grouped.get(key);
         if (!group) {
             group = { head: w, details: new Map() };

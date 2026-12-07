@@ -1,6 +1,7 @@
 import { AutomationStatus } from '@libs/automation/domain/automation/enum/automation-status';
 import { CodeReviewExecutionService } from './codeReviewExecution.service';
 import { AutomationExecutionService } from './automationExecution.service';
+import { CodeReviewExecutionRepository } from '../repositories/codeReviewExecution.repository';
 
 describe('CodeReviewExecutionService — monotonic non-regression', () => {
     const makeService = () => {
@@ -81,10 +82,51 @@ describe('CodeReviewExecutionService — monotonic non-regression', () => {
             { status: AutomationStatus.SUCCESS, finishedAt },
         );
     });
+
+    it('returns null without writing when findOne returns null on non-terminal update', async () => {
+        const { service, repository } = makeService();
+        repository.findOne.mockResolvedValue(null);
+
+        const result = await service.updateById('log-missing', {
+            status: AutomationStatus.IN_PROGRESS,
+            message: 'step 1',
+        });
+
+        expect(result).toBeNull();
+        expect(repository.update).not.toHaveBeenCalled();
+    });
+});
+
+describe('CodeReviewExecutionRepository — conditional status update reload', () => {
+    it('reloads the updated row by uuid instead of stale pre-update status filter', async () => {
+        const ormRepo = {
+            update: jest.fn().mockResolvedValue({ affected: 1 }),
+            findOne: jest.fn().mockResolvedValue({
+                uuid: 'log-1',
+                status: AutomationStatus.IN_PROGRESS,
+                message: 'step 1',
+            }),
+        };
+        const repo = new CodeReviewExecutionRepository(ormRepo as any);
+
+        const updated = await repo.update(
+            { uuid: 'log-1', status: AutomationStatus.PENDING } as any,
+            { status: AutomationStatus.IN_PROGRESS, message: 'step 1' },
+        );
+
+        expect(ormRepo.update).toHaveBeenCalledWith(
+            { uuid: 'log-1', status: AutomationStatus.PENDING },
+            { status: AutomationStatus.IN_PROGRESS, message: 'step 1' },
+        );
+        expect(ormRepo.findOne).toHaveBeenCalledWith({
+            where: { uuid: 'log-1' },
+        });
+        expect(updated?.status).toBe(AutomationStatus.IN_PROGRESS);
+    });
 });
 
 describe('AutomationExecutionService — finalizeInProgressStageLogs', () => {
-    it('writes the closing reason to message and appends it to metadata.label when present', async () => {
+    it('conditionally updates only IN_PROGRESS rows, sets message and metadata.label, and skips rows that already completed', async () => {
         const codeReviewExecutionService = {
             find: jest.fn().mockResolvedValue([
                 {
@@ -101,8 +143,17 @@ describe('AutomationExecutionService — finalizeInProgressStageLogs', () => {
                     message: 'Starting...',
                     status: AutomationStatus.IN_PROGRESS,
                 },
+                {
+                    uuid: 'log-already-completed',
+                    message: 'Generalist Agent — investigating...',
+                    status: AutomationStatus.IN_PROGRESS,
+                },
             ]),
-            updateById: jest.fn().mockResolvedValue({}),
+            update: jest
+                .fn()
+                .mockResolvedValueOnce({ uuid: 'log-with-label' })
+                .mockResolvedValueOnce({ uuid: 'log-without-label' })
+                .mockResolvedValueOnce(null),
         };
         const service = new AutomationExecutionService(
             {} as any,
@@ -117,8 +168,8 @@ describe('AutomationExecutionService — finalizeInProgressStageLogs', () => {
         );
 
         expect(count).toBe(2);
-        expect(codeReviewExecutionService.updateById).toHaveBeenCalledWith(
-            'log-with-label',
+        expect(codeReviewExecutionService.update).toHaveBeenCalledWith(
+            { uuid: 'log-with-label', status: AutomationStatus.IN_PROGRESS },
             expect.objectContaining({
                 status: AutomationStatus.ERROR,
                 message: 'Review failed',
@@ -129,8 +180,8 @@ describe('AutomationExecutionService — finalizeInProgressStageLogs', () => {
                 finishedAt: expect.any(Date),
             }),
         );
-        expect(codeReviewExecutionService.updateById).toHaveBeenCalledWith(
-            'log-without-label',
+        expect(codeReviewExecutionService.update).toHaveBeenCalledWith(
+            { uuid: 'log-without-label', status: AutomationStatus.IN_PROGRESS },
             expect.objectContaining({
                 status: AutomationStatus.ERROR,
                 message: 'Review failed',
@@ -138,7 +189,7 @@ describe('AutomationExecutionService — finalizeInProgressStageLogs', () => {
             }),
         );
         const withoutLabelCall =
-            codeReviewExecutionService.updateById.mock.calls[1][1];
+            codeReviewExecutionService.update.mock.calls[1][1];
         expect(withoutLabelCall.metadata).toBeUndefined();
     });
 });

@@ -55,7 +55,10 @@ export class CodeReviewExecutionService<
             const existing = await this.codeReviewExecutionRepository.findOne({
                 uuid,
             } as any);
-            if (existing && isTerminalAutomationStatus(existing.status)) {
+            if (!existing) {
+                return null;
+            }
+            if (isTerminalAutomationStatus(existing.status)) {
                 this.logger.debug({
                     message:
                         'Ignoring non-terminal status regression on terminal code review execution row',
@@ -68,11 +71,8 @@ export class CodeReviewExecutionService<
                 });
                 return existing;
             }
-            const guardedFilter = existing?.status
-                ? { uuid, status: existing.status }
-                : { uuid, status: data.status };
             return this.codeReviewExecutionRepository.update(
-                guardedFilter as any,
+                { uuid, status: existing.status } as any,
                 data,
             );
         }

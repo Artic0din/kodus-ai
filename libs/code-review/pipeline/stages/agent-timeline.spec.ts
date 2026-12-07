@@ -767,4 +767,116 @@ describe('AgentReviewStage — flushes and closes timeline before stage exit', (
         expect(onlyRow.status).toBe(AutomationStatus.ERROR);
         expect(onlyRow.finishedAt).toBeInstanceOf(Date);
     });
+
+    it('keeps row non-terminal when writer.update returns false so closePending can retry', async () => {
+        let shouldFail = true;
+        const updates: Array<{ uuid: string; status: AutomationStatus }> = [];
+        const tracker = new AgentTimelineTracker({
+            create: jest.fn().mockResolvedValue('row-1'),
+            update: jest.fn(async (uuid, data) => {
+                updates.push({ uuid, status: data.status });
+                if (shouldFail) {
+                    shouldFail = false;
+                    return false;
+                }
+                return true;
+            }),
+        });
+
+        await tracker.record({
+            agentName: 'kodus-generalist-review-agent',
+            agentCategory: 'generalist',
+            status: 'started',
+        });
+        await tracker.record({
+            agentName: 'kodus-generalist-review-agent',
+            agentCategory: 'generalist',
+            status: 'completed',
+            findings: 1,
+        });
+        await tracker.closePending(AutomationStatus.ERROR, 'stage exit');
+        await tracker.flush();
+
+        expect(updates).toEqual([
+            { uuid: 'row-1', status: AutomationStatus.SUCCESS },
+            { uuid: 'row-1', status: AutomationStatus.ERROR },
+        ]);
+    });
+
+    it('calls pass.onLoopEnd before awaiting slow timeline flush', async () => {
+        const order: string[] = [];
+        const automationExecutionService = {
+            findLatestStageLog: jest.fn(),
+            updateCodeReview: jest.fn(async () => {
+                await new Promise((r) => setTimeout(r, 40));
+                order.push('trace_write_done');
+                return { stageLog: { uuid: 'log-1' } };
+            }),
+            updateStageLog: jest.fn(async () => {
+                order.push('trace_update_done');
+            }),
+        } as any;
+
+        const { stage, reviewOrchestrator } = makeStage(
+            automationExecutionService,
+        );
+        reviewOrchestrator.execute.mockImplementation(async (input: any) => {
+            input.onAgentProgress?.({
+                agentName: 'kodus-generalist-review-agent',
+                agentCategory: 'generalist',
+                status: 'started',
+            });
+            return {
+                suggestions: [],
+                agentResults: [],
+                failures: [],
+                incomplete: [],
+                warnings: [],
+            };
+        });
+
+        await (stage as any).reviewPass(makeContext(), {
+            scope: 'native',
+            onLoopEnd: () => {
+                order.push('onLoopEnd');
+            },
+        });
+
+        expect(order[0]).toBe('onLoopEnd');
+    });
+
+    it('stops accepting late trace events after pass.abandoned fires', async () => {
+        const automationExecutionService = {
+            findLatestStageLog: jest.fn(),
+            updateCodeReview: jest
+                .fn()
+                .mockResolvedValue({ stageLog: { uuid: 'log-1' } }),
+            updateStageLog: jest.fn().mockResolvedValue(undefined),
+        } as any;
+        const { stage } = makeStage(automationExecutionService);
+        const controller = new AbortController();
+
+        const trace = (stage as any).createAgentProgressCallback(
+            '11111111-2222-3333-4444-555555555555',
+            7,
+            'repo-1',
+            undefined,
+            { key: 'm1', label: 'Model 1' },
+            controller.signal,
+        );
+
+        controller.abort();
+        trace.onAgentProgress({
+            agentName: 'kodus-generalist-review-agent',
+            agentCategory: 'generalist',
+            status: 'completed',
+            findings: 0,
+        });
+        await trace.flush();
+        trace.dispose();
+
+        expect(
+            automationExecutionService.updateCodeReview,
+        ).not.toHaveBeenCalled();
+    });
 });

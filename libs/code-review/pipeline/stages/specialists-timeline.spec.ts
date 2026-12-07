@@ -273,4 +273,30 @@ describe('SpecialistsTimeline', () => {
             status: AutomationStatus.SUCCESS,
         });
     });
+
+    it('closePending finalizes an in-progress specialist row and drops late events', async () => {
+        const { writer, calls } = fakeWriter();
+        const t = new SpecialistsTimeline(writer);
+
+        void t.record(
+            event('started', { specialists: [done('lens-a', 'running')] }),
+        );
+        await t.closePending(
+            AutomationStatus.ERROR,
+            'Agent review failed before completing',
+        );
+        void t.record(
+            event('completed', {
+                specialists: [done('lens-a', 'success', 2)],
+            }),
+        );
+        await t.flush();
+
+        expect(calls).toHaveLength(2);
+        expect(calls[1]).toMatchObject({
+            op: 'update',
+            status: AutomationStatus.ERROR,
+            label: 'Specialist Agents — running 1 agents (Agent review failed before completing)',
+        });
+    });
 });

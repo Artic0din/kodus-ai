@@ -94,8 +94,18 @@ export class CodeReviewExecutionRepository<
                 return null;
             }
 
+            const reloadConditions: FindOptionsWhere<CodeReviewExecutionModel> =
+                conditions.uuid
+                    ? { uuid: conditions.uuid }
+                    : {
+                          ...conditions,
+                          ...(codeReviewExecution.status !== undefined && {
+                              status: codeReviewExecution.status,
+                          }),
+                      };
+
             const updated = await this.codeReviewExecutionRepository.findOne({
-                where: conditions,
+                where: reloadConditions,
             });
 
             if (!updated) {

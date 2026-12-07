@@ -434,20 +434,28 @@ export class AutomationExecutionService implements IAutomationExecutionService {
                           }
                         : undefined;
 
-                    return this.codeReviewExecutionService.updateById(
-                        log.uuid,
+                    const payload = {
+                        status,
+                        message,
+                        ...(updatedMetadata && {
+                            metadata: updatedMetadata,
+                        }),
+                        finishedAt: new Date(),
+                    } as any;
+
+                    return this.codeReviewExecutionService.update(
                         {
-                            status,
-                            message,
-                            ...(updatedMetadata && {
-                                metadata: updatedMetadata,
-                            }),
-                            finishedAt: new Date(),
+                            uuid: log.uuid,
+                            status: AutomationStatus.IN_PROGRESS,
                         } as any,
+                        payload,
                     );
                 }),
             );
             const failed = results.filter((r) => r.status === 'rejected');
+            const updatedCount = results.filter(
+                (r) => r.status === 'fulfilled' && r.value !== null,
+            ).length;
             if (failed.length) {
                 this.logger.warn({
                     message: `finalizeInProgressStageLogs: ${failed.length}/${inProgressLogs.length} stage-log updates failed`,
@@ -456,7 +464,7 @@ export class AutomationExecutionService implements IAutomationExecutionService {
                 });
             }
 
-            return inProgressLogs.length;
+            return updatedCount;
         } catch (error) {
             this.logger.error({
                 message: 'Error finalizing in-progress stage logs',

@@ -1323,6 +1323,7 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                     ),
                 ),
                 pass.timelineTag,
+                pass.abandoned,
             );
             const onAgentProgress = agentProgress.onAgentProgress;
 
@@ -1457,6 +1458,7 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                         onCliRun: (run) => cliRuns.push(run),
                     },
                 });
+                pass.onLoopEnd?.();
             } catch (error) {
                 orchestratorError = error;
                 throw error;
@@ -1473,11 +1475,11 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                           : 'Agent finished without a terminal status';
                 await agentProgress.closePending(closeStatus, closeReason);
                 await agentProgress.flush();
+                agentProgress.dispose();
                 // An Ultra run shares the PR's sandbox with the other runs:
                 // the executor releases it after the last one.
                 if (scope === 'all') void this.releaseSandbox(context);
             }
-            pass.onLoopEnd?.();
 
             // Snapshot linked-repo metadata after the review so clone status
             // (ready/failed) reflects what the agent actually used. When the
@@ -3854,6 +3856,7 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
         customAgentNames?: ReadonlyMap<string, string>,
         /** An Ultra model's run: its entries keyed and labeled apart. */
         tag?: AgentTimelineTag,
+        abandoned?: AbortSignal,
     ): {
         onAgentProgress: (event: AgentProgressEvent) => void;
         closePending: (
@@ -3861,6 +3864,7 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
             reason: string,
         ) => Promise<void>;
         flush: () => Promise<void>;
+        dispose: () => void;
     } {
         const tagged = (label: string) =>
             tag ? `${label} · ${tag.label}` : label;
@@ -3871,6 +3875,9 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
 
         const specialists = new SpecialistsTimeline({
             create: async (label, metadata) => {
+                if (abandoned?.aborted) {
+                    return undefined;
+                }
                 const result =
                     await this.automationExecutionService.updateCodeReview(
                         filter,
@@ -3897,6 +3904,9 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
         const tracker = new AgentTimelineTracker(
             {
                 create: async (stageName, data) => {
+                    if (abandoned?.aborted) {
+                        return undefined;
+                    }
                     const result =
                         await this.automationExecutionService.updateCodeReview(
                             filter,
@@ -3926,10 +3936,20 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
         );
 
         const canWrite = Boolean(executionUuid || prNumber);
+        const closeAll = async (status: AutomationStatus, reason: string) => {
+            await Promise.all([
+                tracker.closePending(status, reason),
+                specialists.closePending(status, reason),
+            ]);
+        };
+        const onAbandoned = () => {
+            void closeAll(AutomationStatus.SKIPPED, 'Review pass abandoned');
+        };
+        abandoned?.addEventListener('abort', onAbandoned, { once: true });
 
         return {
             onAgentProgress: (event: AgentProgressEvent) => {
-                if (!canWrite) {
+                if (!canWrite || abandoned?.aborted) {
                     return;
                 }
                 if (event.agentCategory === SPECIALISTS_CATEGORY) {
@@ -3938,10 +3958,12 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                 }
                 void tracker.record(event);
             },
-            closePending: (status: AutomationStatus, reason: string) =>
-                tracker.closePending(status, reason),
+            closePending: closeAll,
             flush: async () => {
                 await Promise.all([tracker.flush(), specialists.flush()]);
+            },
+            dispose: () => {
+                abandoned?.removeEventListener('abort', onAbandoned);
             },
         };
     }

@@ -39,7 +39,7 @@ export interface AgentTimelineRowWriter {
         stageName: string,
         data: AgentTimelineRowData,
     ): Promise<string | undefined>;
-    update(uuid: string, data: AgentTimelineRowData): Promise<void>;
+    update(uuid: string, data: AgentTimelineRowData): Promise<boolean | void>;
 }
 
 export interface AgentTimelineTag {
@@ -323,7 +323,10 @@ export class AgentTimelineTracker {
             return;
         }
 
-        await this.writer.update(existing.rowId, payload);
+        const updated = await this.writer.update(existing.rowId, payload);
+        if (updated === false) {
+            return;
+        }
         existing.status = nextStatus;
         existing.label = label;
         existing.metadata = metadata;
@@ -348,12 +351,15 @@ export class AgentTimelineTracker {
                 label: message,
             };
             try {
-                await this.writer.update(entry.rowId, {
+                const updated = await this.writer.update(entry.rowId, {
                     status,
                     message,
                     metadata,
                     finishedAt: new Date(),
                 });
+                if (updated === false) {
+                    continue;
+                }
                 entry.status = status;
                 entry.label = message;
                 entry.metadata = metadata;

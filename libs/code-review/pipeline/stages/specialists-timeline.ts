@@ -110,6 +110,10 @@ export function summarizeSpecialists(
 
 export class SpecialistsTimeline {
     private rowId?: string;
+    private lastStatus?: AutomationStatus;
+    private lastLabel = 'Specialist Agents';
+    private lastSpecialists: SpecialistAgentEntry[] = [];
+    private closed = false;
     private readonly entries = new Map<string, SpecialistAgentEntry>();
     private readonly stoppedBatches = new Set<number>();
     private chain: Promise<void> = Promise.resolve();
@@ -118,8 +122,23 @@ export class SpecialistsTimeline {
 
     /** Queues the event's write behind the previous one. */
     record(event: AgentProgressEvent): Promise<void> {
+        if (this.closed) {
+            return this.chain;
+        }
         this.chain = this.chain
             .then(() => this.write(event))
+            .catch(() => undefined);
+        return this.chain;
+    }
+
+    /** Finalizes an in-progress specialist row when the stage exits early. */
+    closePending(status: AutomationStatus, reason: string): Promise<void> {
+        if (this.closed) {
+            return this.chain;
+        }
+        this.closed = true;
+        this.chain = this.chain
+            .then(() => this.applyClosePending(status, reason))
             .catch(() => undefined);
         return this.chain;
     }
@@ -148,7 +167,13 @@ export class SpecialistsTimeline {
 
         if (!this.rowId) {
             this.rowId = await this.writer.create(row.label, metadata);
-            if (!this.rowId || row.status === AutomationStatus.IN_PROGRESS) {
+            if (!this.rowId) {
+                return;
+            }
+            this.lastStatus = AutomationStatus.IN_PROGRESS;
+            this.lastLabel = row.label;
+            this.lastSpecialists = row.specialists;
+            if (row.status === AutomationStatus.IN_PROGRESS) {
                 return;
             }
         }
@@ -160,5 +185,33 @@ export class SpecialistsTimeline {
                 finishedAt: new Date(),
             }),
         });
+        this.lastStatus = row.status;
+        this.lastLabel = row.label;
+        this.lastSpecialists = row.specialists;
+    }
+
+    private async applyClosePending(
+        status: AutomationStatus,
+        reason: string,
+    ): Promise<void> {
+        if (
+            !this.rowId ||
+            this.lastStatus !== AutomationStatus.IN_PROGRESS
+        ) {
+            return;
+        }
+        const label = `${this.lastLabel} (${reason})`;
+        await this.writer.update(this.rowId, {
+            status,
+            message: label,
+            metadata: {
+                visibility: 'secondary',
+                label,
+                specialists: this.lastSpecialists,
+            },
+            finishedAt: new Date(),
+        });
+        this.lastStatus = status;
+        this.lastLabel = label;
     }
 }
