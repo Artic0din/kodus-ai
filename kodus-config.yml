@@ -1,6 +1,6 @@
 version: '1.1'
 summary:
-    generatePRSummary: true
+    generatePRSummary: false
     customInstructions: ''
     behaviourForExistingDescription: 'concatenate'
 ignorePaths:
@@ -16,21 +16,21 @@ ignorePaths:
     - 'docs/zh/**'
 baseBranches: []
 reviewOptions:
-    security: true
-    code_style: true
-    kody_rules: true
-    refactoring: true
-    error_handling: true
-    maintainability: true
-    potential_issues: true
-    documentation_and_comments: true
-    performance_and_optimization: true
     bug: true
+    security: true
     performance: true
-    cross_file: true
+    kody_rules: true
 suggestionControl:
     severityLevelFilter: 'medium'
-ignoredTitleKeywords: []
+ignoredTitleKeywords:
+    - 'chore(upstream):'
+    - 'chore(upstream)!:'
+    - 'chore(release):'
+    - 'chore(release)!:'
+    - 'chore(deps):'
+    - 'chore(deps-dev):'
+    - 'build(deps):'
+    - '[dependabot]'
 automatedReviewActive: true
 pullRequestApprovalActive: false
 isRequestChangesActive: false
