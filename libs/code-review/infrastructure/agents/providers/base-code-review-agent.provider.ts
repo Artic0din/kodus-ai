@@ -330,12 +330,14 @@ export abstract class BaseCodeReviewAgentProvider {
             input = enrichedInput;
         }
 
-        // Progress events all repeat the same 4 identity fields — capture once.
+        // Progress events repeat the same identity and batch fields — capture once.
         const progress = new AgentProgressReporter(input.onAgentProgress, {
             agentName: identity.name,
             agentCategory,
             agentReplicaIndex: input.agentReplicaIndex,
             agentReplicaTotal: input.agentReplicaTotal,
+            batchIndex: input.batchIndex,
+            batchTotal: input.batchTotal,
         });
         // Heavy mode's lenses report as one "Specialist Agents" entry: once
         // when they start, once when the agent finishes.
@@ -346,6 +348,8 @@ export abstract class BaseCodeReviewAgentProvider {
                 agentCategory: SPECIALISTS_CATEGORY,
                 agentReplicaIndex: input.agentReplicaIndex,
                 agentReplicaTotal: input.agentReplicaTotal,
+                batchIndex: input.batchIndex,
+                batchTotal: input.batchTotal,
             },
         );
         let specialistsStarted = false;

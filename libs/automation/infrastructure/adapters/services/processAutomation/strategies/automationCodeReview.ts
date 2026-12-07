@@ -8,6 +8,7 @@ import {
     IAutomationService,
 } from '@libs/automation/domain/automation/contracts/automation.service';
 import { AutomationStatus } from '@libs/automation/domain/automation/enum/automation-status';
+import { isTerminalAutomationStatus } from '@libs/automation/infrastructure/adapters/services/codeReviewExecution.service';
 import { AutomationType } from '@libs/automation/domain/automation/enum/automation-type';
 import { IAutomation } from '@libs/automation/domain/automation/interfaces/automation.interface';
 import {
@@ -577,6 +578,32 @@ export class AutomationCodeReviewService implements Omit<
             ].includes(status)
                 ? message
                 : undefined;
+
+            if (
+                isTerminalAutomationStatus(status) &&
+                entity.uuid &&
+                typeof this.automationExecutionService
+                    .finalizeInProgressStageLogs === 'function'
+            ) {
+                try {
+                    await this.automationExecutionService.finalizeInProgressStageLogs(
+                        entity.uuid,
+                        status,
+                        message,
+                    );
+                } catch (finalizeError) {
+                    this.logger.warn({
+                        message:
+                            'Failed to reconcile in-progress stage logs before finalizing execution',
+                        context: AutomationCodeReviewService.name,
+                        error:
+                            finalizeError instanceof Error
+                                ? finalizeError
+                                : undefined,
+                        metadata: { executionUuid: entity.uuid, status },
+                    });
+                }
+            }
 
             await this.automationExecutionService.updateCodeReview(
                 { uuid: entity.uuid },

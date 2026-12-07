@@ -17,6 +17,7 @@ import {
 import { CodeReviewExecutionEntity } from '@libs/automation/domain/codeReviewExecutions/entities/codeReviewExecution.entity';
 import { CodeReviewExecution } from '@libs/automation/domain/codeReviewExecutions/interfaces/codeReviewExecution.interface';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
+import { isTerminalAutomationStatus } from './codeReviewExecution.service';
 
 export const PR_EXECUTION_UPDATED_EVENT = 'pr-execution.updated';
 
@@ -369,6 +370,9 @@ export class AutomationExecutionService implements IAutomationExecutionService {
                 message,
                 stageName,
                 metadata,
+                ...(isTerminalAutomationStatus(automationExecution.status) && {
+                    finishedAt: new Date(),
+                }),
             });
 
             this.emitExecutionUpdate(updatedAutomationExecution);
@@ -415,7 +419,7 @@ export class AutomationExecutionService implements IAutomationExecutionService {
                 inProgressLogs.map((log) =>
                     this.codeReviewExecutionService.updateById(log.uuid, {
                         status,
-                        message,
+                        message: log.message?.trim() ? log.message : message,
                         finishedAt: new Date(),
                     } as any),
                 ),

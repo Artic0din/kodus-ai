@@ -124,6 +124,11 @@ export class SpecialistsTimeline {
         return this.chain;
     }
 
+    /** Waits for all queued writes to settle. */
+    flush(): Promise<void> {
+        return this.chain;
+    }
+
     private async write(event: AgentProgressEvent): Promise<void> {
         for (const e of event.specialists ?? []) {
             this.entries.set(`${e.label}#${e.batchIndex ?? 1}`, e);
