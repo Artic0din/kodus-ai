@@ -416,7 +416,7 @@ export function CodeAreasTab({
                     </h3>
                     <p className="text-text-secondary max-w-lg text-sm">
                         Kodus uses merged PRs, linked bug issues and a limited
-                        JS/TS structural scan.
+                        structural scan.
                     </p>
                     <Link
                         href="/settings/git"
@@ -531,7 +531,7 @@ export function CodeAreasTab({
                                         Frequent means the top quarter of
                                         directories by changed PRs. Functions
                                         are flagged when long, branch-heavy or
-                                        deeply nested in sampled JS/TS files.
+                                        deeply nested in sampled source files.
                                     </p>
                                 </div>
                             ) : (
@@ -540,10 +540,10 @@ export function CodeAreasTab({
                                         Function analysis is not available yet
                                     </p>
                                     <p className="text-text-secondary mt-2 max-w-lg text-sm leading-5">
-                                        The map needs a sample of JS/TS files
-                                        from the default branch. You can still
-                                        inspect changed areas and linked bug
-                                        fixes below.
+                                        The map needs a sample of supported
+                                        source files from the default branch.
+                                        You can still inspect changed areas and
+                                        linked bug fixes below.
                                     </p>
                                 </div>
                             )}
@@ -576,7 +576,7 @@ export function CodeAreasTab({
                                                     ?.eligibleFiles ?? 0}
                                             </strong>
                                             <span className="text-text-tertiary mt-1 block text-xs">
-                                                JS/TS files checked
+                                                Source files checked
                                             </span>
                                         </div>
                                         <div>
@@ -669,8 +669,8 @@ export function CodeAreasTab({
                                     </h3>
                                     <p className="text-text-secondary mt-1 text-xs">
                                         {classified.unknown.length} areas have
-                                        history but no JS/TS function sample.
-                                        They stay outside the quadrants.
+                                        history but no function sample. They
+                                        stay outside the quadrants.
                                     </p>
                                 </div>
                                 <label className="border-card-lv3 text-text-tertiary flex h-9 w-52 items-center gap-2 rounded-md border px-3">
@@ -732,7 +732,7 @@ export function CodeAreasTab({
                             <p>
                                 Structural checks analyzed{" "}
                                 {structureCoverage?.analyzedFiles ?? 0} of{" "}
-                                {structureCoverage?.eligibleFiles ?? 0} JS/TS
+                                {structureCoverage?.eligibleFiles ?? 0} source
                                 files from the default branch, up to 60 files
                                 total. A function is flagged at 80+ lines, 12+
                                 branches or nesting of 4+.
