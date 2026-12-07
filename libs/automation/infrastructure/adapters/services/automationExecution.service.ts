@@ -416,13 +416,36 @@ export class AutomationExecutionService implements IAutomationExecutionService {
             // one failing update must not reject the whole batch and mask the
             // progress of the others.
             const results = await Promise.allSettled(
-                inProgressLogs.map((log) =>
-                    this.codeReviewExecutionService.updateById(log.uuid, {
-                        status,
-                        message: log.message?.trim() ? log.message : message,
-                        finishedAt: new Date(),
-                    } as any),
-                ),
+                inProgressLogs.map((log) => {
+                    const existingMetadata =
+                        log.metadata && typeof log.metadata === 'object'
+                            ? (log.metadata as Record<string, unknown>)
+                            : undefined;
+                    const existingLabel =
+                        typeof existingMetadata?.label === 'string'
+                            ? existingMetadata.label.trim()
+                            : '';
+                    const updatedMetadata = existingLabel
+                        ? {
+                              ...existingMetadata,
+                              label: existingLabel.endsWith(`(${message})`)
+                                  ? existingLabel
+                                  : `${existingLabel} (${message})`,
+                          }
+                        : undefined;
+
+                    return this.codeReviewExecutionService.updateById(
+                        log.uuid,
+                        {
+                            status,
+                            message,
+                            ...(updatedMetadata && {
+                                metadata: updatedMetadata,
+                            }),
+                            finishedAt: new Date(),
+                        } as any,
+                    );
+                }),
             );
             const failed = results.filter((r) => r.status === 'rejected');
             if (failed.length) {

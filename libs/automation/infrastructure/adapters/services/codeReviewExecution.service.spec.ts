@@ -84,17 +84,21 @@ describe('CodeReviewExecutionService — monotonic non-regression', () => {
 });
 
 describe('AutomationExecutionService — finalizeInProgressStageLogs', () => {
-    it('preserves each stage log existing non-empty message and falls back when blank', async () => {
+    it('writes the closing reason to message and appends it to metadata.label when present', async () => {
         const codeReviewExecutionService = {
             find: jest.fn().mockResolvedValue([
                 {
-                    uuid: 'log-with-msg',
-                    message: 'Generalist Agent — batch 1/2 — step 4',
+                    uuid: 'log-with-label',
+                    message: 'Generalist Agent — investigating...',
+                    metadata: {
+                        visibility: 'secondary',
+                        label: 'Generalist Agent — investigating...',
+                    },
                     status: AutomationStatus.IN_PROGRESS,
                 },
                 {
-                    uuid: 'log-blank',
-                    message: '   ',
+                    uuid: 'log-without-label',
+                    message: 'Starting...',
                     status: AutomationStatus.IN_PROGRESS,
                 },
             ]),
@@ -114,20 +118,27 @@ describe('AutomationExecutionService — finalizeInProgressStageLogs', () => {
 
         expect(count).toBe(2);
         expect(codeReviewExecutionService.updateById).toHaveBeenCalledWith(
-            'log-with-msg',
+            'log-with-label',
             expect.objectContaining({
                 status: AutomationStatus.ERROR,
-                message: 'Generalist Agent — batch 1/2 — step 4',
+                message: 'Review failed',
+                metadata: {
+                    visibility: 'secondary',
+                    label: 'Generalist Agent — investigating... (Review failed)',
+                },
                 finishedAt: expect.any(Date),
             }),
         );
         expect(codeReviewExecutionService.updateById).toHaveBeenCalledWith(
-            'log-blank',
+            'log-without-label',
             expect.objectContaining({
                 status: AutomationStatus.ERROR,
                 message: 'Review failed',
                 finishedAt: expect.any(Date),
             }),
         );
+        const withoutLabelCall =
+            codeReviewExecutionService.updateById.mock.calls[1][1];
+        expect(withoutLabelCall.metadata).toBeUndefined();
     });
 });
