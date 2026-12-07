@@ -1,4 +1,4 @@
-import { createRequire } from 'node:module';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as ts from 'typescript';
 import Parser = require('web-tree-sitter');
@@ -150,6 +150,29 @@ export function supportsCodeStructureAnalysis(filePath: string): boolean {
     return isJsTsSourceFile(filePath) || findTreeSitterLanguage(filePath) !== null;
 }
 
+function resolveWasmPath(wasmName: string): string {
+    const roots = [process.cwd(), __dirname];
+    for (const start of roots) {
+        let dir = path.resolve(start);
+        for (;;) {
+            const candidate = path.join(
+                dir,
+                'node_modules',
+                'tree-sitter-wasms',
+                'out',
+                wasmName,
+            );
+            if (fs.existsSync(candidate)) {
+                return candidate;
+            }
+            const parent = path.dirname(dir);
+            if (parent === dir) break;
+            dir = parent;
+        }
+    }
+    throw new Error(`Could not locate tree-sitter grammar ${wasmName}`);
+}
+
 async function getTreeSitterParser(
     spec: TreeSitterLanguageSpec,
 ): Promise<Parser> {
@@ -164,15 +187,7 @@ async function getTreeSitterParser(
             });
         }
         await parserInitPromise;
-        // Resolve via Node's runtime createRequire so Webpack bundles do not
-        // rewrite require.resolve(...) to a numeric/string module ID.
-        const runtimeRequire = createRequire(
-            path.join(process.cwd(), 'package.json'),
-        );
-        const wasmsRoot = path.dirname(
-            runtimeRequire.resolve('tree-sitter-wasms/package.json'),
-        );
-        const wasmPath = path.join(wasmsRoot, 'out', spec.wasmName);
+        const wasmPath = resolveWasmPath(spec.wasmName);
         const language = await Parser.Language.load(wasmPath);
         const parser = new Parser();
         parser.setLanguage(language);
