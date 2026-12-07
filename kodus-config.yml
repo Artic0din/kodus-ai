@@ -24,7 +24,9 @@ suggestionControl:
     severityLevelFilter: 'medium'
 ignoredTitleKeywords:
     - 'chore(upstream):'
+    - 'chore(upstream)!:'
     - 'chore(release):'
+    - 'chore(release)!:'
     - 'chore(deps):'
     - 'chore(deps-dev):'
     - 'build(deps):'
