@@ -23,12 +23,12 @@ reviewOptions:
 suggestionControl:
     severityLevelFilter: 'medium'
 ignoredTitleKeywords:
-    - 'chore(upstream)'
-    - 'sync upstream'
-    - 'merge upstream'
-    - 'chore(release)'
-    - 'bump '
-    - 'dependabot'
+    - 'chore(upstream):'
+    - 'chore(release):'
+    - 'chore(deps):'
+    - 'chore(deps-dev):'
+    - 'build(deps):'
+    - '[dependabot]'
 automatedReviewActive: true
 pullRequestApprovalActive: false
 isRequestChangesActive: false
