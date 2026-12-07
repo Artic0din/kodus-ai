@@ -283,6 +283,28 @@ describe('losses a review used to record only in its logs (#2066)', () => {
         expect(withCause.detail).toContain('Teams and Enterprise');
     });
 
+    it('appends the sanitized cause to CALLGRAPH_FAILED detail when provided and keeps the default otherwise', () => {
+        const generic = buildCallGraphFailedWarning({ modelName: 'gpt-4.1' });
+        const blankCause = buildCallGraphFailedWarning({
+            modelName: 'gpt-4.1',
+            cause: '   ',
+        });
+        const withCause = buildCallGraphFailedWarning({
+            modelName: 'gpt-4.1',
+            cause: 'kodus-graph context timed out',
+        });
+
+        expect(generic.kind).toBe('CALLGRAPH_FAILED');
+        expect(generic.reason).toBe('callgraph_failed');
+        expect(generic.detail).toBe(
+            'the call graph could not be built, so the review ran without knowing who calls the changed code',
+        );
+        expect(blankCause.detail).toBe(generic.detail);
+        expect(withCause.detail).toBe(
+            `${generic.detail}. kodus-graph context timed out`,
+        );
+    });
+
     it('names each loss with its own cause, not a small context window', () => {
         const all = [
             buildSandboxUnavailableWarning({ modelName: 'gpt-4.1' }),
