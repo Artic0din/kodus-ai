@@ -29,7 +29,7 @@ export interface CodeAreaRecord {
     titleBugFixPrs: number;
     recentEvidence: AreaEvidence[];
     linkedBugEvidence?: AreaEvidence[];
-    /** Optional JS/TS structural sample from the repository default branch. */
+    /** Optional structural sample from the repository default branch. */
     structure?: {
         eligibleFiles: number;
         analyzedFiles: number;
@@ -64,6 +64,7 @@ export interface CodeAreaRiskMap {
         eligibleFiles: number;
         analyzedFiles: number;
         sampled: boolean;
+        analyzerVersion?: number;
     };
 }
 

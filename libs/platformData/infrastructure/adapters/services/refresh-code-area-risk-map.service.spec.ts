@@ -590,6 +590,7 @@ it.each([false, true])(
                     eligibleFiles: 2,
                     analyzedFiles: failAnalysis ? 1 : 2,
                     sampled: failAnalysis,
+                    analyzerVersion: structure.CODE_STRUCTURE_ANALYZER_VERSION,
                 },
                 directDirectories: expect.arrayContaining([
                     expect.objectContaining({
@@ -605,6 +606,116 @@ it.each([false, true])(
         );
     },
 );
+
+it('re-samples a completed map whose structureCoverage predates the current analyzer version', async () => {
+    const now = new Date();
+    const start = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+    const state = {
+        version: 3,
+        source: PlatformType.GITHUB,
+        windowStart: start.toISOString(),
+        windowEnd: now.toISOString(),
+        cursorEnd: start.toISOString(),
+        scanFloor: start.toISOString(),
+        offset: 0,
+        windowPrNumbers: null,
+        discoveredMergedPrs: 1,
+        sampled: false,
+        complete: true,
+    };
+    const existingMap = {
+        version: 'old',
+        source: PlatformType.GITHUB,
+        windowStart: start.toISOString(),
+        windowEnd: now.toISOString(),
+        refreshedAt: now.toISOString(),
+        coverage: {
+            discoveredMergedPrs: 1,
+            scannedPrs: 1,
+            prsWithCompleteFiles: 1,
+            prsWithIssueSupport: 0,
+            scanComplete: true,
+        },
+        files: [
+            {
+                path: 'PMTP/service.py',
+                changedPrs: 1,
+                linkedBugFixPrs: 0,
+                titleBugFixPrs: 0,
+                recentEvidence: [],
+            },
+        ],
+        directories: [],
+        directDirectories: [
+            {
+                path: 'PMTP',
+                changedPrs: 1,
+                linkedBugFixPrs: 0,
+                titleBugFixPrs: 0,
+                recentEvidence: [],
+            },
+        ],
+        structureCoverage: {
+            eligibleFiles: 0,
+            analyzedFiles: 0,
+            sampled: false,
+        },
+    };
+    const sync = {
+        findOne: jest.fn(() => ({ lean: () => ({ exec: async () => state }) })),
+        updateOne: jest.fn(),
+    };
+    const history = { find: jest.fn() };
+    const codeManagement = {
+        getDefaultBranch: jest.fn().mockResolvedValue('main'),
+        getRepositoryContentFile: jest.fn().mockResolvedValue({
+            data: {
+                encoding: 'utf-8',
+                content: 'def run(x):\n    return x + 1\n',
+            },
+        }),
+    };
+    const maps = {
+        read: jest.fn().mockResolvedValue(existingMap),
+        save: jest.fn(),
+    };
+    const service = new RefreshCodeAreaRiskMapService(
+        codeManagement as any,
+        maps as any,
+        history as any,
+        sync as any,
+    );
+
+    const result = await service.refreshOneBatch({
+        organizationAndTeamData: { organizationId: 'org', teamId: 'team' },
+        repository: { id: 'repo', name: 'ArticOdin/Molt' },
+    });
+
+    expect(result.complete).toBe(true);
+    expect(maps.save).toHaveBeenCalledWith(
+        'org',
+        'repo',
+        expect.objectContaining({
+            structureCoverage: {
+                eligibleFiles: 1,
+                analyzedFiles: 1,
+                sampled: false,
+                analyzerVersion: structure.CODE_STRUCTURE_ANALYZER_VERSION,
+            },
+            directDirectories: expect.arrayContaining([
+                expect.objectContaining({
+                    path: 'PMTP',
+                    structure: expect.objectContaining({
+                        eligibleFiles: 1,
+                        analyzedFiles: 1,
+                        functions: 1,
+                        functionsNeedingAttention: 0,
+                    }),
+                }),
+            ]),
+        }),
+    );
+});
 
 // A sync collection that honours the filters the backoff relies on.
 const backoffHarness = () => {
