@@ -422,6 +422,82 @@ export interface ReviewPassShared {
 interface CallGraphBuild {
     callGraph: string;
     failed: boolean;
+    cause?: string;
+}
+
+/**
+ * Map a raw call-graph error to a short, sanitized cause safe for admin-facing
+ * warnings (never echoing raw SQL, credentials, or arbitrary stderr).
+ */
+function classifyCallGraphError(err: unknown): string {
+    const obj =
+        err && typeof err === 'object'
+            ? (err as {
+                  name?: unknown;
+                  message?: unknown;
+                  exitCode?: unknown;
+                  sandboxSetup?: { operation?: unknown; exitCode?: unknown };
+              })
+            : undefined;
+
+    if (
+        obj?.sandboxSetup?.operation === 'graph-install' &&
+        typeof obj.sandboxSetup.exitCode === 'number'
+    ) {
+        return `kodus-graph install failed (exit ${obj.sandboxSetup.exitCode})`;
+    }
+
+    const message =
+        typeof obj?.message === 'string'
+            ? obj.message
+            : typeof err === 'string'
+              ? err
+              : '';
+    const isTimeout =
+        obj?.name === 'TimeoutError' ||
+        /\btimed?\s*out\b|deadline exceeded/i.test(message);
+
+    if (/context\.xml could not be read/i.test(message)) {
+        return 'context output file could not be read';
+    }
+
+    for (const step of ['install', 'parse', 'context'] as const) {
+        const exitMatch = message.match(
+            new RegExp(
+                `kodus-graph ${step}(?: --[\\w-]+)? failed \\(exit=(\\d+)\\)`,
+                'i',
+            ),
+        );
+        if (exitMatch) {
+            return `kodus-graph ${step} failed (exit ${exitMatch[1]})`;
+        }
+        if (new RegExp(`kodus-graph ${step}`, 'i').test(message)) {
+            return isTimeout
+                ? `kodus-graph ${step} timed out`
+                : `kodus-graph ${step} failed`;
+        }
+    }
+
+    const genericExit = message.match(
+        /kodus-graph.*?(?:exit(?:ed)?[=\s]+)(\d+)/i,
+    );
+    if (genericExit) {
+        return `kodus-graph failed (exit ${genericExit[1]})`;
+    }
+
+    if (isTimeout) {
+        return 'kodus-graph timed out';
+    }
+
+    if (/\benospc\b|disk full|no space left/i.test(message)) {
+        return 'sandbox disk full';
+    }
+
+    if (typeof obj?.exitCode === 'number') {
+        return `kodus-graph command failed (exit ${obj.exitCode})`;
+    }
+
+    return 'unexpected call graph error';
 }
 
 interface LinkedRepoGate {
@@ -1285,6 +1361,7 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                     stageWarnings.push(
                         buildCallGraphFailedWarning({
                             modelName: effectiveModelName || 'unknown',
+                            cause: built.cause,
                         }),
                     );
                 }
@@ -4124,10 +4201,25 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
             if (!context.sandboxHandle?.run) {
                 return { callGraph: '', failed: false };
             }
-            const repo = await this.repositoryService.findByExternalId(
-                context.platformType,
-                String(context.repository?.id || ''),
-            );
+            let repo: Awaited<
+                ReturnType<IRepositoryService['findByExternalId']>
+            > = null;
+            try {
+                repo = await this.repositoryService.findByExternalId(
+                    context.platformType,
+                    String(context.repository?.id || ''),
+                );
+            } catch (repoErr) {
+                this.logger.warn({
+                    message: `[AGENT] Call graph repository lookup failed for PR#${context.pullRequest?.number}, falling back to legacy graph context`,
+                    context: this.stageName,
+                    error: repoErr,
+                    metadata: {
+                        platformType: context.platformType,
+                        repositoryId: String(context.repository?.id || ''),
+                    },
+                });
+            }
             const baseBranch =
                 context.sandboxHandle?.baseBranch ||
                 context.pullRequest?.base?.ref ||
@@ -4147,16 +4239,18 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                       );
             return { callGraph, failed: false };
         } catch (err) {
+            const cause = classifyCallGraphError(err);
             this.logger.warn({
                 message: `[AGENT] Call graph failed for PR#${context.pullRequest?.number}, proceeding without it`,
                 context: this.stageName,
                 error: err,
                 metadata: {
+                    cause,
                     sandboxType: context.sandboxHandle?.type,
                     hasSandbox: !!context.sandboxHandle?.run,
                 },
             });
-            return { callGraph: '', failed: true };
+            return { callGraph: '', failed: true, cause };
         }
     }
 

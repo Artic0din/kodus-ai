@@ -231,13 +231,18 @@ export function buildPatchLineLimitWarning(params: {
 
 export function buildCallGraphFailedWarning(params: {
     modelName: string;
+    /** Short sanitized reason the graph failed, when known. */
+    cause?: string;
 }): ReviewWarning {
+    const detail =
+        'the call graph could not be built, so the review ran without knowing who calls the changed code';
+    const cause = params.cause?.trim();
     return {
         kind: 'CALLGRAPH_FAILED',
         reason: 'callgraph_failed',
         contextWindowTokens: 0,
         modelName: params.modelName,
-        detail: 'the call graph could not be built, so the review ran without knowing who calls the changed code',
+        detail: cause ? `${detail}. ${cause}` : detail,
     };
 }
 
