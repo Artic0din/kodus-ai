@@ -201,17 +201,23 @@ export class SpecialistsTimeline {
             return;
         }
         const label = `${this.lastLabel} (${reason})`;
+        const finalizedSpecialists = this.lastSpecialists.map((entry) =>
+            entry.status === 'running'
+                ? { ...entry, status: 'stopped' as const }
+                : entry,
+        );
         await this.writer.update(this.rowId, {
             status,
             message: label,
             metadata: {
                 visibility: 'secondary',
                 label,
-                specialists: this.lastSpecialists,
+                specialists: finalizedSpecialists,
             },
             finishedAt: new Date(),
         });
         this.lastStatus = status;
         this.lastLabel = label;
+        this.lastSpecialists = finalizedSpecialists;
     }
 }

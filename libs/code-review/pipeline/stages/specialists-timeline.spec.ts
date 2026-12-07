@@ -274,29 +274,53 @@ describe('SpecialistsTimeline', () => {
         });
     });
 
-    it('closePending finalizes an in-progress specialist row and drops late events', async () => {
-        const { writer, calls } = fakeWriter();
-        const t = new SpecialistsTimeline(writer);
+    it('closePending finalizes an in-progress specialist row, marks still-running entries stopped, and drops late events', async () => {
+        const updates: Array<{ status: AutomationStatus; metadata: any }> = [];
+        const t = new SpecialistsTimeline({
+            create: jest.fn().mockResolvedValue('row-1'),
+            update: jest.fn(async (_uuid, data) => {
+                updates.push({ status: data.status, metadata: data.metadata });
+            }),
+        });
 
+        await t.record(
+            event('completed', {
+                specialists: [done('lens-a', 'success', 2, 1)],
+            }),
+        );
         void t.record(
-            event('started', { specialists: [done('lens-a', 'running')] }),
+            event('started', {
+                specialists: [done('lens-a', 'running', 0, 2)],
+            }),
         );
         await t.closePending(
-            AutomationStatus.ERROR,
-            'Agent review failed before completing',
+            AutomationStatus.SKIPPED,
+            'Review pass abandoned',
         );
         void t.record(
             event('completed', {
-                specialists: [done('lens-a', 'success', 2)],
+                specialists: [done('lens-a', 'success', 3, 2)],
             }),
         );
         await t.flush();
 
-        expect(calls).toHaveLength(2);
-        expect(calls[1]).toMatchObject({
-            op: 'update',
-            status: AutomationStatus.ERROR,
-            label: 'Specialist Agents — running 1 agents (Agent review failed before completing)',
-        });
+        const last = updates[updates.length - 1];
+        expect(last.status).toBe(AutomationStatus.SKIPPED);
+        expect(last.metadata.label).toBe(
+            'Specialist Agents — running 1 agents (Review pass abandoned)',
+        );
+        expect(last.metadata.specialists).toEqual([
+            expect.objectContaining({
+                label: 'lens-a',
+                batchIndex: 1,
+                status: 'success',
+                kept: 2,
+            }),
+            expect.objectContaining({
+                label: 'lens-a',
+                batchIndex: 2,
+                status: 'stopped',
+            }),
+        ]);
     });
 });
