@@ -191,6 +191,40 @@ describe("ReviewNotices — each loss under its own cause", () => {
             ),
         ).toBeInTheDocument();
     });
+
+    it("folds duplicate persisted LOW_SIGNAL_FILES_DROPPED rows into a single bullet without duplicate headings", () => {
+        render(
+            <ReviewNotices
+                warnings={[
+                    warning({
+                        kind: "LOW_SIGNAL_FILES_DROPPED",
+                        reason: "large_pr",
+                        contextWindowTokens: 128000,
+                        modelName: "deepseek/deepseek-v4.1-flash",
+                        detail: "4 files dropped (tests/md/css) to fit a large pull request",
+                        agentName: "generalist",
+                    }),
+                    warning({
+                        kind: "LOW_SIGNAL_FILES_DROPPED",
+                        reason: "large_pr",
+                        contextWindowTokens: 200000,
+                        modelName: "stealth/tinsel-alpha:free",
+                        detail: "2 files dropped (tests/md/css) to fit a large pull request",
+                        agentName: "Test Quality",
+                    }),
+                ]}
+            />,
+        );
+
+        expect(
+            screen.getAllByText("Low-signal files (tests, docs, styles) dropped"),
+        ).toHaveLength(1);
+        const item = screen
+            .getByText("Low-signal files (tests, docs, styles) dropped")
+            .closest("li");
+        expect(item).toHaveTextContent("generalist: 4 files dropped");
+        expect(item).toHaveTextContent("Test Quality: 2 files dropped");
+    });
 });
 
 const multiRow = (executions) =>

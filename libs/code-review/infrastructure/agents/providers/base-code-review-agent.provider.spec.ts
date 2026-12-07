@@ -876,6 +876,91 @@ describe('losses the run records (#2066)', () => {
         expect(dropped?.detail).toContain('1 files dropped');
     });
 
+    it('keeps low-signal files on a full-size model when a large PR fits in <= 4 batches', async () => {
+        resolveModelMock.mockResolvedValue(
+            makeModel({ main: { maxInputTokens: 128_000 } }),
+        );
+        const mediumDiff = '@@ -1,1 +1,1 @@\n+' + 'a'.repeat(80_000);
+        const changedFiles = [
+            {
+                filename: 'src/a.ts',
+                patch: mediumDiff,
+                patchWithLinesStr: mediumDiff,
+            },
+            {
+                filename: 'src/b.ts',
+                patch: mediumDiff,
+                patchWithLinesStr: mediumDiff,
+            },
+            {
+                filename: 'src/a.test.ts',
+                patch: mediumDiff,
+                patchWithLinesStr: mediumDiff,
+            },
+            {
+                filename: 'docs/guide.md',
+                patch: '@@ -1,1 +1,1 @@\n+updated guide',
+                patchWithLinesStr: '@@ -1,1 +1,1 @@\n+updated guide',
+            },
+            {
+                filename: 'src/theme.css',
+                patch: '@@ -1,1 +1,1 @@\n+.btn { color: red; }',
+                patchWithLinesStr: '@@ -1,1 +1,1 @@\n+.btn { color: red; }',
+            },
+        ] as any;
+
+        const out = await newAgent().execute(makeInput({ changedFiles }));
+
+        expect(runChunkedMock).toHaveBeenCalledTimes(1);
+        const [chunkedInput, chunkedDeps] = runChunkedMock.mock.calls[0];
+        expect(chunkedInput.changedFiles.map((f: any) => f.filename)).toEqual([
+            'src/a.ts',
+            'src/b.ts',
+            'src/a.test.ts',
+            'docs/guide.md',
+            'src/theme.css',
+        ]);
+        expect(
+            (chunkedDeps.parentWarnings ?? []).filter(
+                (w: any) => w.kind === 'LOW_SIGNAL_FILES_DROPPED',
+            ),
+        ).toEqual([]);
+        expect(
+            (out.warnings ?? []).filter(
+                (w) => w.kind === 'LOW_SIGNAL_FILES_DROPPED',
+            ),
+        ).toEqual([]);
+    });
+
+    it('still drops low-signal files on a small-window model with reason small_context_window', async () => {
+        resolveModelMock.mockResolvedValue(
+            makeModel({ main: { maxInputTokens: 16_000 } }),
+        );
+
+        const out = await newAgent().execute(
+            makeInput({
+                changedFiles: [
+                    CHANGED_FILE,
+                    {
+                        filename: 'src/a.test.ts',
+                        patch: '@@ -1,1 +1,1 @@\n+expect(1).toBe(1);',
+                        patchWithLinesStr:
+                            '@@ -1,1 +1,1 @@\n+expect(1).toBe(1);',
+                    } as any,
+                ],
+            }),
+        );
+
+        expect(out.warnings).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({
+                    kind: 'LOW_SIGNAL_FILES_DROPPED',
+                    reason: 'small_context_window',
+                }),
+            ]),
+        );
+    });
+
     it('splits a tiered PR whose full diffs exceed the budget (#2205)', async () => {
         resolveModelMock.mockResolvedValue(
             makeModel({ main: { maxInputTokens: 200_000 } }),
