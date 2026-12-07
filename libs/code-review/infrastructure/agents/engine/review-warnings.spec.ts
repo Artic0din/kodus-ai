@@ -196,6 +196,24 @@ describe('buildProviderFallbackWarning', () => {
         expect(out[0].kind).toBe('PROVIDER_FALLBACK');
         expect(out[0].agentName).toBeUndefined();
     });
+
+    it('keeps fallback notices for different used models separate', () => {
+        const out = dedupReviewWarnings([
+            buildProviderFallbackWarning({
+                failedModel: 'main',
+                usedModel: 'fb-a',
+                agentName: 'generalist',
+            }),
+            buildProviderFallbackWarning({
+                failedModel: 'main',
+                usedModel: 'fb-b',
+                agentName: 'kody-rules',
+            }),
+        ]);
+        expect(out.filter((x) => x.kind === 'PROVIDER_FALLBACK')).toHaveLength(
+            2,
+        );
+    });
 });
 
 describe('buildRuleContextUnavailableWarning', () => {

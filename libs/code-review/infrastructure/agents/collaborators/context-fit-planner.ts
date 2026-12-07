@@ -188,6 +188,13 @@ export function planLargePrLowSignalDrop(
         }
     }
 
+    if (afterOversized.length === 0) {
+        return {
+            keptFiles: files,
+            droppedFiles: [],
+        };
+    }
+
     const remainingLowSignal = afterOversized.filter((f) => isLowSignalFile(f));
     if (remainingLowSignal.length === 0) {
         return {

@@ -235,5 +235,17 @@ describe('context-fit-planner', () => {
             expect(plan.droppedFiles).toEqual([]);
             expect(plan.keptFiles).toEqual(files);
         });
+
+        it('does not wipe out an all-low-signal PR when every file exceeds chunkDiffBudget', () => {
+            const files = [
+                file('src/huge-a.spec.ts', textOf(150)),
+                file('src/huge-b.spec.ts', textOf(160)),
+            ];
+
+            const plan = planLargePrLowSignalDrop(files, 100, 4);
+
+            expect(plan.droppedFiles).toEqual([]);
+            expect(plan.keptFiles).toEqual(files);
+        });
     });
 });

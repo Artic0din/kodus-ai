@@ -986,6 +986,22 @@ describe('losses the run records (#2066)', () => {
 
         expect(out.warnings ?? []).toEqual([]);
     });
+
+    it('forwards batchIndex and batchTotal on emitted progress events', async () => {
+        const events: any[] = [];
+        await newAgent().execute(
+            makeInput({
+                batchIndex: 2,
+                batchTotal: 3,
+                onAgentProgress: (event: any) => events.push(event),
+            }),
+        );
+
+        const started = events.find((e) => e.status === 'started');
+        const completed = events.find((e) => e.status === 'completed');
+        expect(started).toMatchObject({ batchIndex: 2, batchTotal: 3 });
+        expect(completed).toMatchObject({ batchIndex: 2, batchTotal: 3 });
+    });
 });
 
 describe('fixed prompt sized from what is sent (#2205)', () => {

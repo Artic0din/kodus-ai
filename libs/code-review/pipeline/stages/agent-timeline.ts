@@ -203,7 +203,8 @@ function summarizeToolCalls(
 
 export class AgentTimelineTracker {
     private readonly rows = new Map<string, TrackedRow>();
-    private chain: Promise<void> = Promise.resolve();
+    private readonly chains = new Map<string, Promise<void>>();
+    private closePromise?: Promise<void>;
     private closed = false;
 
     constructor(
@@ -211,15 +212,18 @@ export class AgentTimelineTracker {
         private readonly options: AgentTimelineOptions = {},
     ) {}
 
-    /** Queues an event write behind all prior writes. No-op after closePending. */
+    /** Queues an event write behind prior writes for the same stage row. No-op after closePending. */
     record(event: AgentProgressEvent): Promise<void> {
         if (this.closed) {
-            return this.chain;
+            return this.flush();
         }
-        this.chain = this.chain
+        const stageName = this.stageNameOf(event);
+        const prev = this.chains.get(stageName) ?? Promise.resolve();
+        const next = prev
             .then(() => this.applyEvent(event))
             .catch(() => undefined);
-        return this.chain;
+        this.chains.set(stageName, next);
+        return next;
     }
 
     /**
@@ -228,18 +232,22 @@ export class AgentTimelineTracker {
      */
     closePending(status: AutomationStatus, reason: string): Promise<void> {
         if (this.closed) {
-            return this.chain;
+            return this.flush();
         }
         this.closed = true;
-        this.chain = this.chain
+        const pendingChains = Array.from(this.chains.values());
+        this.closePromise = Promise.all(pendingChains)
             .then(() => this.applyClosePending(status, reason))
             .catch(() => undefined);
-        return this.chain;
+        return this.closePromise;
     }
 
-    /** Waits for all queued writes (including closePending) to settle. */
-    flush(): Promise<void> {
-        return this.chain;
+    /** Waits for all queued per-row writes (including closePending) to settle. */
+    async flush(): Promise<void> {
+        await Promise.all([
+            ...this.chains.values(),
+            ...(this.closePromise ? [this.closePromise] : []),
+        ]);
     }
 
     private stageNameOf(event: AgentProgressEvent): string {
