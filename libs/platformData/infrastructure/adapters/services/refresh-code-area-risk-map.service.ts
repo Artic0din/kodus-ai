@@ -16,6 +16,7 @@ import {
     type HistoricalAreaPullRequest,
 } from '@libs/platformData/domain/code-area-risk/build-area-risk-map';
 import {
+    CODE_STRUCTURE_ANALYZER_VERSION,
     analyzeCodeStructure,
     supportsCodeStructureAnalysis,
 } from '@libs/platformData/domain/code-area-risk/analyze-code-structure';
@@ -200,12 +201,16 @@ export class RefreshCodeAreaRiskMapService {
                     organizationId,
                     repository.id,
                 );
-                if (existing && !existing.structureCoverage) {
+                if (
+                    existing &&
+                    this.isStructureStale(existing.structureCoverage)
+                ) {
                     await this.addCodeStructureSample(
                         existing,
                         organizationAndTeamData,
                         repository,
                     );
+                    this.boundSnapshot(existing);
                     await this.maps.save(
                         organizationId,
                         repository.id,
@@ -460,9 +465,9 @@ export class RefreshCodeAreaRiskMapService {
         const previous = await this.maps.read(organizationId, repository.id);
         if (
             nextState.complete ||
-            !previous?.structureCoverage ||
-            (previous.structureCoverage.eligibleFiles > 0 &&
-                previous.structureCoverage.analyzedFiles === 0)
+            this.isStructureStale(previous?.structureCoverage) ||
+            ((previous?.structureCoverage?.eligibleFiles ?? 0) > 0 &&
+                (previous?.structureCoverage?.analyzedFiles ?? 0) === 0)
         ) {
             await this.addCodeStructureSample(
                 snapshot,
@@ -495,6 +500,7 @@ export class RefreshCodeAreaRiskMapService {
                 eligibleFiles,
                 analyzedFiles,
                 sampled: analyzedFiles < eligibleFiles,
+                analyzerVersion: CODE_STRUCTURE_ANALYZER_VERSION,
             };
             snapshot.version = createHash('sha256')
                 .update(JSON.stringify(snapshot))
@@ -509,6 +515,15 @@ export class RefreshCodeAreaRiskMapService {
             failed,
             cursorEnd: nextState.cursorEnd,
         };
+    }
+
+    private isStructureStale(
+        coverage: CodeAreaRiskMap['structureCoverage'],
+    ): boolean {
+        return (
+            !coverage ||
+            coverage.analyzerVersion !== CODE_STRUCTURE_ANALYZER_VERSION
+        );
     }
 
     private boundSnapshot(snapshot: CodeAreaRiskMap): void {
@@ -665,7 +680,7 @@ export class RefreshCodeAreaRiskMapService {
                                           : null;
                                 if (content === null) return;
                                 try {
-                                    const result = analyzeCodeStructure(
+                                    const result = await analyzeCodeStructure(
                                         path,
                                         content,
                                     );
@@ -729,6 +744,7 @@ export class RefreshCodeAreaRiskMapService {
             eligibleFiles: eligible.length,
             analyzedFiles: results.size,
             sampled: results.size < eligible.length,
+            analyzerVersion: CODE_STRUCTURE_ANALYZER_VERSION,
         };
         snapshot.version = createHash('sha256')
             .update(JSON.stringify(snapshot))
