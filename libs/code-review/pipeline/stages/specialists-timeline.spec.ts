@@ -251,4 +251,26 @@ describe('SpecialistsTimeline', () => {
             status: AutomationStatus.SKIPPED,
         });
     });
+
+    it('flush waits for queued async writes to settle', async () => {
+        const { writer, calls } = fakeWriter(15);
+        const t = new SpecialistsTimeline(writer);
+
+        void t.record(
+            event('started', { specialists: [done('lens-a', 'running')] }),
+        );
+        void t.record(
+            event('completed', {
+                specialists: [done('lens-a', 'success', 1)],
+            }),
+        );
+
+        await t.flush();
+
+        expect(calls).toHaveLength(2);
+        expect(calls[1]).toMatchObject({
+            op: 'update',
+            status: AutomationStatus.SUCCESS,
+        });
+    });
 });
