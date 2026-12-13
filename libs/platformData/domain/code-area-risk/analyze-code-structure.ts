@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import * as v8 from 'node:v8';
 import * as ts from 'typescript';
 import Parser = require('web-tree-sitter');
 
@@ -133,7 +134,24 @@ const TREE_SITTER_LANGUAGES: readonly TreeSitterLanguageSpec[] = [
 ];
 
 let parserInitPromise: Promise<void> | null = null;
+let wasmTieringDisabled = false;
 const parserCache = new Map<string, Promise<Parser>>();
+
+function disableWasmTierUpForLargeGrammars(): void {
+    if (wasmTieringDisabled) return;
+    wasmTieringDisabled = true;
+    // tree-sitter-swift.wasm's large lexer state machine triggers a V8
+    // Turboshaft Zone OOM (SIGTRAP) during background tier-up on Node 24.
+    // Keeping V8 on its Liftoff baseline compiler avoids the crash in both
+    // tests and production workers without requiring process CLI flags.
+    try {
+        v8.setFlagsFromString(
+            '--liftoff-only --no-wasm-tier-up --no-wasm-dynamic-tiering',
+        );
+    } catch {
+        // Ignore on runtimes that do not recognize these V8 flags.
+    }
+}
 
 function findTreeSitterLanguage(filePath: string): TreeSitterLanguageSpec | null {
     for (const spec of TREE_SITTER_LANGUAGES) {
@@ -185,6 +203,7 @@ async function getTreeSitterParser(
 
     const loadPromise = (async () => {
         if (!parserInitPromise) {
+            disableWasmTierUpForLargeGrammars();
             parserInitPromise = Parser.init().catch((error) => {
                 parserInitPromise = null;
                 throw error;
