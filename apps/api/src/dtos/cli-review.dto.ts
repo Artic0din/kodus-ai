@@ -12,7 +12,13 @@ import {
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
+import { MAX_REVIEW_DIRECTIVE_LENGTH } from '@libs/common/utils/codeManagement/codeCommentMarkers';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+
+// Accept slightly oversized or whitespace-padded inputs so normalizeReviewDirective
+// can sanitize and truncate them to MAX_REVIEW_DIRECTIVE_LENGTH, while still
+// bounding the raw HTTP/job payload size.
+const MAX_FOCUS_INPUT_LENGTH = MAX_REVIEW_DIRECTIVE_LENGTH * 4;
 
 class CliFileInputDto {
     @IsString()
@@ -84,6 +90,20 @@ class CliConfigDto {
     @IsBoolean()
     @ApiPropertyOptional({ type: Boolean, example: true })
     fast?: boolean;
+
+    @IsOptional()
+    @Type(() => Object)
+    @IsString()
+    @MaxLength(MAX_FOCUS_INPUT_LENGTH, {
+        message: `Focus directive too long (max ${MAX_FOCUS_INPUT_LENGTH} characters)`,
+    })
+    @ApiPropertyOptional({
+        type: String,
+        description: `Free-text steering directive to focus the review on a specific area. Sanitized and truncated to ${MAX_REVIEW_DIRECTIVE_LENGTH} characters before use.`,
+        example: 'the auth and session logic',
+        maxLength: MAX_FOCUS_INPUT_LENGTH,
+    })
+    focus?: string;
 
     @IsOptional()
     @IsBoolean()
