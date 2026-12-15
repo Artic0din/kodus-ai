@@ -17,6 +17,7 @@ import { RabbitMQWrapperModule } from '@libs/core/infrastructure/queue/rabbitmq.
 import { LangfuseShutdownProvider } from '@libs/core/log/langfuse-shutdown.provider';
 import { OUTBOX_RELAY_HEALTH_TOKEN } from '@libs/core/workflow/domain/contracts/outbox-relay-health.contract';
 import { OutboxRelayService } from '@libs/core/workflow/infrastructure/outbox-relay.service';
+import { StaleCliReviewSweeperService } from '@libs/core/workflow/infrastructure/stale-cli-review-sweeper.service';
 import { WorkflowJobRetentionService } from '@libs/core/workflow/infrastructure/workflow-job-retention.service';
 import { isSecurityScanSliceProcess } from '@libs/core/workflow/infrastructure/security-scan-runtime';
 import { WorkflowModule } from '@libs/core/workflow/modules/workflow.module';
@@ -165,6 +166,7 @@ export class WorkerModule {
                     ErrorRateMonitorService,
                     ReviewResponseMonitorService,
                     WebhookFailureMonitorService,
+                    StaleCliReviewSweeperService,
                     WorkflowJobRetentionService,
                     SelfHostedBeaconCron,
                     {

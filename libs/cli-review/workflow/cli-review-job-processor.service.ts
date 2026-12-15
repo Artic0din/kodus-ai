@@ -12,11 +12,13 @@ import { ErrorClassification } from '@libs/core/workflow/domain/enums/error-clas
 import { ExecuteCliReviewUseCase } from '@libs/cli-review/application/use-cases/execute-cli-review.use-case';
 import { CliReviewJobPayload } from './cli-review-job.types';
 import { raceWithAbortSignal } from '@libs/core/workflow/infrastructure/abort-signal-race';
+import { isSweptStaleCliReview } from '@libs/core/workflow/infrastructure/stale-cli-review-sweeper.service';
 import {
     IRateLimitGateService,
     RATE_LIMIT_GATE_SERVICE_TOKEN,
 } from '@libs/core/workflow/domain/contracts/rate-limit-gate.service.contract';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
+import { ClaimConflictError } from '@libs/core/workflow/domain/errors/claim-conflict.error';
 import { classifyGitHubError } from '@libs/core/workflow/domain/errors/classify-github-error';
 
 @Injectable()
@@ -35,6 +37,19 @@ export class CliReviewJobProcessorService implements IJobProcessorService {
         const job = await this.jobRepository.findOne(jobId);
         if (!job) {
             throw new Error(`CLI review job ${jobId} not found`);
+        }
+
+        if (
+            job.status === JobStatus.COMPLETED ||
+            job.status === JobStatus.CANCELLED ||
+            isSweptStaleCliReview(job)
+        ) {
+            this.logger.warn({
+                message: `Skipping CLI review job ${jobId}: already ${job.status}`,
+                context: CliReviewJobProcessorService.name,
+                metadata: { jobId, correlationId: job.correlationId },
+            });
+            return;
         }
 
         if (signal?.aborted) {
@@ -66,10 +81,38 @@ export class CliReviewJobProcessorService implements IJobProcessorService {
             payload.gitContext?.inferredPlatform,
         );
 
-        await this.jobRepository.update(jobId, {
-            status: JobStatus.PROCESSING,
-            startedAt: new Date(),
-        });
+        const started = await this.jobRepository.update(
+            jobId,
+            {
+                status: JobStatus.PROCESSING,
+                startedAt: new Date(),
+            },
+            job.status,
+        );
+        if (started === null) {
+            const current = await this.jobRepository.findOne(jobId);
+            if (
+                current &&
+                (current.status === JobStatus.COMPLETED ||
+                    current.status === JobStatus.CANCELLED ||
+                    isSweptStaleCliReview(current))
+            ) {
+                this.logger.warn({
+                    message: `Skipping CLI review job ${jobId}: already ${current.status} before start`,
+                    context: CliReviewJobProcessorService.name,
+                    metadata: { jobId, correlationId: job.correlationId },
+                });
+                return;
+            }
+            if (current?.status === JobStatus.PROCESSING) {
+                throw new ClaimConflictError(
+                    `CLI review job ${jobId} is already PROCESSING`,
+                );
+            }
+            throw new Error(
+                `CLI review job ${jobId} changed status from ${job.status} to ${current?.status ?? 'missing'} before start`,
+            );
+        }
 
         try {
             const result = await raceWithAbortSignal(
