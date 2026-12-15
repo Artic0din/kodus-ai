@@ -7,8 +7,8 @@
  * `updatedAt` is seeded via Postgres `NOW() - interval ...` (matching the real
  * `CURRENT_TIMESTAMP(6)` column default), while `startedAt`/`scheduledAt` use
  * JS Dates (matching `CliReviewJobProcessorService`), so any DB-vs-Node clock
- * mismatch fails this test. Skips if Postgres isn't reachable, like
- * workflow-job.repository.retention.integration.spec.ts.
+ * mismatch fails this test. Skips locally outside CI if Postgres isn't
+ * reachable, like workflow-job.repository.retention.integration.spec.ts.
  */
 require('dotenv').config();
 
@@ -100,7 +100,10 @@ const skipIntegration = process.env.SKIP_INTEGRATION === 'true';
             try {
                 await dataSource.initialize();
             } catch (error) {
-                if (!UNREACHABLE.has((error as { code?: string })?.code)) {
+                if (
+                    process.env.CI === 'true' ||
+                    !UNREACHABLE.has((error as { code?: string })?.code)
+                ) {
                     throw error;
                 }
                 canRun = false;

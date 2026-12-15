@@ -162,6 +162,38 @@ describe('CliReviewJobProcessorService', () => {
             expect.objectContaining({ status: JobStatus.PROCESSING }),
             JobStatus.FAILED,
         );
+        expect(jobRepository.update).toHaveBeenCalledWith(
+            'job-4',
+            expect.objectContaining({ status: JobStatus.COMPLETED }),
+            JobStatus.PROCESSING,
+        );
         expect(executeCliReviewUseCase.execute).toHaveBeenCalledTimes(1);
+    });
+
+    it('guards handleFailure and markCompleted updates with expectedStatus PROCESSING', async () => {
+        jobRepository.findOne.mockResolvedValue({
+            id: 'job-5',
+            metadata: { existing: true },
+        });
+
+        await processor.markCompleted('job-5', { issues: [] });
+        expect(jobRepository.update).toHaveBeenCalledWith(
+            'job-5',
+            expect.objectContaining({
+                status: JobStatus.COMPLETED,
+                metadata: { existing: true, result: { issues: [] } },
+            }),
+            JobStatus.PROCESSING,
+        );
+
+        await processor.handleFailure('job-5', new Error('provider error'));
+        expect(jobRepository.update).toHaveBeenCalledWith(
+            'job-5',
+            expect.objectContaining({
+                status: JobStatus.FAILED,
+                lastError: 'provider error',
+            }),
+            JobStatus.PROCESSING,
+        );
     });
 });

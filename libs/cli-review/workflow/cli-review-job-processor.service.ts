@@ -146,25 +146,40 @@ export class CliReviewJobProcessorService implements IJobProcessorService {
     }
 
     async handleFailure(jobId: string, error: Error): Promise<void> {
-        await this.jobRepository.update(jobId, {
-            status: JobStatus.FAILED,
-            errorClassification: ErrorClassification.PERMANENT,
-            lastError: error.message,
-            failedAt: new Date(),
-        } as any);
+        await this.jobRepository.update(
+            jobId,
+            {
+                status: JobStatus.FAILED,
+                errorClassification: ErrorClassification.PERMANENT,
+                lastError: error.message,
+                failedAt: new Date(),
+            } as any,
+            JobStatus.PROCESSING,
+        );
     }
 
     async markCompleted(jobId: string, result?: unknown): Promise<void> {
         const job = await this.jobRepository.findOne(jobId);
         const existingMetadata = job?.metadata || {};
 
-        await this.jobRepository.update(jobId, {
-            status: JobStatus.COMPLETED,
-            completedAt: new Date(),
-            metadata: {
-                ...existingMetadata,
-                result,
+        const updated = await this.jobRepository.update(
+            jobId,
+            {
+                status: JobStatus.COMPLETED,
+                completedAt: new Date(),
+                metadata: {
+                    ...existingMetadata,
+                    result,
+                },
             },
-        });
+            JobStatus.PROCESSING,
+        );
+        if (updated === null) {
+            this.logger.warn({
+                message: `Skipped marking CLI review job ${jobId} COMPLETED: no longer PROCESSING`,
+                context: CliReviewJobProcessorService.name,
+                metadata: { jobId },
+            });
+        }
     }
 }
