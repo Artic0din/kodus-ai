@@ -26,7 +26,7 @@ import { WorkflowJobModel } from './schemas/workflow-job.model';
 
 const dataSource = new KodusDataSource({
     type: 'postgres',
-    host: process.env.TEST_PG_HOST ?? process.env.API_PG_DB_HOST ?? 'localhost',
+    host: process.env.TEST_PG_HOST ?? 'localhost',
     port: parseInt(
         process.env.TEST_PG_PORT ?? process.env.API_PG_DB_PORT ?? '5432',
         10,
