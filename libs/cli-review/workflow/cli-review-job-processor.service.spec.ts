@@ -138,6 +138,30 @@ describe('CliReviewJobProcessorService', () => {
         expect(executeCliReviewUseCase.execute).not.toHaveBeenCalled();
     });
 
+    it('throws a changed-status error when the job transitions to a non-terminal, non-PROCESSING status before start', async () => {
+        jobRepository.findOne
+            .mockResolvedValueOnce({
+                id: 'job-changed',
+                correlationId: 'corr-changed',
+                status: JobStatus.PENDING,
+                payload: validPayload,
+            })
+            .mockResolvedValueOnce({
+                id: 'job-changed',
+                correlationId: 'corr-changed',
+                status: JobStatus.FAILED,
+                errorClassification: ErrorClassification.RETRYABLE,
+                lastError: 'transient upstream error',
+                payload: validPayload,
+            });
+        jobRepository.update.mockResolvedValueOnce(null);
+
+        await expect(processor.process('job-changed')).rejects.toThrow(
+            'changed status from PENDING to FAILED before start',
+        );
+        expect(executeCliReviewUseCase.execute).not.toHaveBeenCalled();
+    });
+
     it('still executes normal retries for non-swept FAILED jobs', async () => {
         jobRepository.findOne
             .mockResolvedValueOnce({
