@@ -300,7 +300,7 @@ const KODY_REVIEW_COMMAND_HEAD_PATTERN =
     /^\s*@kody\s+(?:start-review|review)\b[ \t]*(?:(?:--?force|--?heavy|--?balanced|--?ultra)(?![\w-])[ \t]*)*/i;
 
 /** Hard cap so a pasted wall of text can't blow up the prompt. */
-const MAX_REVIEW_DIRECTIVE_LENGTH = 500;
+export const MAX_REVIEW_DIRECTIVE_LENGTH = 500;
 
 /**
  * The directive is UNTRUSTED text (anyone who can comment can supply it) and it
