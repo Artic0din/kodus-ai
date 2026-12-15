@@ -369,6 +369,88 @@ export class WorkflowJobRepository implements IWorkflowJobRepository {
         }
     }
 
+    /**
+     * Fails stale jobs of a specific workflowType stuck in any of `statuses`
+     * (e.g. PENDING or PROCESSING) older than `olderThanMs`.
+     *
+     * `updatedAt` is stamped by Postgres `CURRENT_TIMESTAMP(6)` into a
+     * `timestamp without time zone` column, so its cutoff uses the DB clock
+     * (`NOW() - make_interval(...)`) to avoid Node/DB timezone drift.
+     * `startedAt` and `scheduledAt` are written from Node `new Date()`, so
+     * their cutoffs use a JS Date on the same clock. All predicates run inside
+     * one atomic UPDATE ... RETURNING so active, recently started,
+     * future-scheduled, or concurrently completed rows are never overwritten.
+     */
+    async failStaleByWorkflowType(params: {
+        workflowType: WorkflowType;
+        statuses: JobStatus[];
+        olderThanMs: number;
+        lastError: string;
+        errorClassification: ErrorClassification;
+    }): Promise<StaleWorkflowJobReapResult[]> {
+        if (
+            params.statuses.length === 0 ||
+            !Number.isFinite(params.olderThanMs) ||
+            params.olderThanMs <= 0
+        ) {
+            return [];
+        }
+
+        const olderThanSeconds = Math.ceil(params.olderThanMs / 1000);
+        const olderThan = new Date(Date.now() - params.olderThanMs);
+
+        try {
+            const result = await this.repository
+                .createQueryBuilder()
+                .update(WorkflowJobModel)
+                .set({
+                    status: JobStatus.FAILED,
+                    errorClassification: params.errorClassification,
+                    lastError: params.lastError,
+                    completedAt: () => 'NOW()',
+                })
+                .where('"workflowType" = :workflowType', {
+                    workflowType: params.workflowType,
+                })
+                .andWhere('status IN (:...statuses)', {
+                    statuses: params.statuses,
+                })
+                .andWhere(
+                    '"updatedAt" < NOW() - make_interval(secs => :olderThanSeconds)',
+                    { olderThanSeconds },
+                )
+                .andWhere(
+                    '("startedAt" IS NULL OR "startedAt" < :olderThan)',
+                    { olderThan },
+                )
+                .andWhere(
+                    '("scheduledAt" IS NULL OR "scheduledAt" < :olderThan)',
+                    { olderThan },
+                )
+                .returning([
+                    'uuid',
+                    'workflowType',
+                    'organizationId',
+                    'startedAt',
+                ])
+                .execute();
+
+            return (result.raw ?? []) as StaleWorkflowJobReapResult[];
+        } catch (error) {
+            this.logger.error({
+                message: `Failed to reap stale ${params.workflowType} workflow jobs`,
+                context: WorkflowJobRepository.name,
+                error,
+                metadata: {
+                    workflowType: params.workflowType,
+                    statuses: params.statuses,
+                    olderThanMs: params.olderThanMs,
+                },
+            });
+            throw error;
+        }
+    }
+
     async cancelActiveByCorrelation(params: {
         correlationId: string;
         workflowType: string;

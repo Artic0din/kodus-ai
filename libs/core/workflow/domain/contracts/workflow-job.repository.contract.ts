@@ -1,5 +1,6 @@
 import { ErrorClassification } from '@libs/core/workflow/domain/enums/error-classification.enum';
 import { JobStatus } from '@libs/core/workflow/domain/enums/job-status.enum';
+import { WorkflowType } from '@libs/core/workflow/domain/enums/workflow-type.enum';
 
 export interface StaleWorkflowJobReapResult {
     uuid: string;
@@ -33,6 +34,20 @@ export interface IWorkflowJobRepository {
         olderThan: Date;
         lastError: string;
         errorClassification: unknown;
+    }): Promise<StaleWorkflowJobReapResult[]>;
+    /**
+     * Fails stale jobs of one workflowType stuck in any of `statuses`
+     * (e.g. PENDING or PROCESSING) older than `olderThanMs`.
+     * Uses the DB clock for `updatedAt` and Node clock for `startedAt`/`scheduledAt`
+     * in a single atomic UPDATE ... RETURNING so concurrent workers and
+     * completions cannot race.
+     */
+    failStaleByWorkflowType?(params: {
+        workflowType: WorkflowType;
+        statuses: JobStatus[];
+        olderThanMs: number;
+        lastError: string;
+        errorClassification: ErrorClassification;
     }): Promise<StaleWorkflowJobReapResult[]>;
     /**
      * Cancels PENDING and PROCESSING jobs of one workflow run. The status

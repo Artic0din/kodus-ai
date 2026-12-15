@@ -1,5 +1,6 @@
 import { JobStatus } from '@libs/core/workflow/domain/enums/job-status.enum';
 import { ErrorClassification } from '@libs/core/workflow/domain/enums/error-classification.enum';
+import { WorkflowType } from '@libs/core/workflow/domain/enums/workflow-type.enum';
 
 import { WorkflowJobRepository } from './workflow-job.repository';
 import { WorkflowJobModel } from './schemas/workflow-job.model';
@@ -99,6 +100,131 @@ describe('WorkflowJobRepository.failStaleProcessing', () => {
         });
 
         expect(result).toEqual(reaped);
+    });
+});
+
+describe('WorkflowJobRepository.failStaleByWorkflowType', () => {
+    let qb: {
+        update: jest.Mock;
+        set: jest.Mock;
+        where: jest.Mock;
+        andWhere: jest.Mock;
+        returning: jest.Mock;
+        execute: jest.Mock;
+    };
+    let repository: { createQueryBuilder: jest.Mock };
+    let repo: WorkflowJobRepository;
+
+    const olderThanMs = 35 * 60 * 1000;
+    const lastError =
+        'Stale CLI review: CLI_CODE_REVIEW job exceeded 35min without completion';
+
+    beforeEach(() => {
+        qb = {
+            update: jest.fn().mockReturnThis(),
+            set: jest.fn().mockReturnThis(),
+            where: jest.fn().mockReturnThis(),
+            andWhere: jest.fn().mockReturnThis(),
+            returning: jest.fn().mockReturnThis(),
+            execute: jest.fn().mockResolvedValue({ raw: [], affected: 0 }),
+        };
+        repository = { createQueryBuilder: jest.fn().mockReturnValue(qb) };
+        repo = new WorkflowJobRepository(repository as any);
+    });
+
+    it('fails only stale rows of the given workflowType and statuses using the DB clock for updatedAt', async () => {
+        const reaped = [
+            {
+                uuid: 'cli-pending-1',
+                workflowType: WorkflowType.CLI_CODE_REVIEW,
+                organizationId: 'org-1',
+                startedAt: null,
+            },
+            {
+                uuid: 'cli-processing-1',
+                workflowType: WorkflowType.CLI_CODE_REVIEW,
+                organizationId: 'org-1',
+                startedAt: new Date('2026-06-30T23:00:00Z'),
+            },
+        ];
+        qb.execute.mockResolvedValue({ raw: reaped, affected: 2 });
+
+        const before = Date.now();
+        const result = await repo.failStaleByWorkflowType({
+            workflowType: WorkflowType.CLI_CODE_REVIEW,
+            statuses: [JobStatus.PENDING, JobStatus.PROCESSING],
+            olderThanMs,
+            lastError,
+            errorClassification: ErrorClassification.PERMANENT,
+        });
+
+        expect(result).toEqual(reaped);
+        expect(qb.update).toHaveBeenCalledWith(WorkflowJobModel);
+        expect(qb.set).toHaveBeenCalledWith(
+            expect.objectContaining({
+                status: JobStatus.FAILED,
+                errorClassification: ErrorClassification.PERMANENT,
+                lastError,
+            }),
+        );
+        expect(qb.where).toHaveBeenCalledWith(
+            '"workflowType" = :workflowType',
+            { workflowType: WorkflowType.CLI_CODE_REVIEW },
+        );
+        expect(qb.andWhere).toHaveBeenCalledWith('status IN (:...statuses)', {
+            statuses: [JobStatus.PENDING, JobStatus.PROCESSING],
+        });
+        expect(qb.andWhere).toHaveBeenCalledWith(
+            '"updatedAt" < NOW() - make_interval(secs => :olderThanSeconds)',
+            { olderThanSeconds: 2100 },
+        );
+
+        const startedCall = qb.andWhere.mock.calls.find(([sql]) =>
+            String(sql).includes('"startedAt"'),
+        );
+        expect(startedCall?.[1].olderThan).toBeInstanceOf(Date);
+        const expected = before - olderThanMs;
+        expect(startedCall?.[1].olderThan.getTime()).toBeGreaterThanOrEqual(
+            expected - 5_000,
+        );
+        expect(startedCall?.[1].olderThan.getTime()).toBeLessThanOrEqual(
+            expected + 5_000,
+        );
+
+        expect(qb.andWhere).toHaveBeenCalledWith(
+            '("scheduledAt" IS NULL OR "scheduledAt" < :olderThan)',
+            { olderThan: expect.any(Date) },
+        );
+        expect(qb.returning).toHaveBeenCalledWith([
+            'uuid',
+            'workflowType',
+            'organizationId',
+            'startedAt',
+        ]);
+    });
+
+    it('returns empty without querying when statuses is empty or olderThanMs is non-positive', async () => {
+        await expect(
+            repo.failStaleByWorkflowType({
+                workflowType: WorkflowType.CLI_CODE_REVIEW,
+                statuses: [],
+                olderThanMs,
+                lastError,
+                errorClassification: ErrorClassification.PERMANENT,
+            }),
+        ).resolves.toEqual([]);
+
+        await expect(
+            repo.failStaleByWorkflowType({
+                workflowType: WorkflowType.CLI_CODE_REVIEW,
+                statuses: [JobStatus.PENDING],
+                olderThanMs: 0,
+                lastError,
+                errorClassification: ErrorClassification.PERMANENT,
+            }),
+        ).resolves.toEqual([]);
+
+        expect(repository.createQueryBuilder).not.toHaveBeenCalled();
     });
 });
 

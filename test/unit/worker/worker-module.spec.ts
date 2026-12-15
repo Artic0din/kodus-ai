@@ -36,4 +36,13 @@ describe('WorkerModule telemetry wiring', () => {
         expect(branch).not.toContain('SelfHostedBeaconModule');
         expect(branch).not.toContain('SelfHostedBeaconCron');
     });
+
+    it('registers StaleCliReviewSweeperService only on the code-review worker', () => {
+        expect(roleBranch('code-review')).toContain(
+            'StaleCliReviewSweeperService',
+        );
+        expect(roleBranch('analytics')).not.toContain(
+            'StaleCliReviewSweeperService',
+        );
+    });
 });

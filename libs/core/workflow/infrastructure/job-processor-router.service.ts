@@ -11,6 +11,7 @@ import {
     AST_GRAPH_INCREMENTAL_TIMEOUT_MS,
 } from '@libs/code-review/domain/graph-job-attempt';
 import { runWithTimeout, WorkflowJobTimeoutError } from './run-with-timeout';
+import { CLI_CODE_REVIEW_PROCESS_TIMEOUT_MS } from './stale-cli-review-sweeper.service';
 import { IJobProcessorRouter } from '@libs/core/workflow/domain/contracts/job-processor-router.contract';
 import { IJobProcessorService } from '@libs/core/workflow/domain/contracts/job-processor.service.contract';
 import {
@@ -39,7 +40,7 @@ import { isSlicePreemptedError } from '@libs/core/workflow/domain/errors/slice-p
 // freed on a physical worker restart (the symptom seen in 2026-05).
 const WEBHOOK_PROCESS_TIMEOUT_MS = 9 * 60 * 1000; // 9 min (broker default 30min)
 export const CODE_REVIEW_PROCESS_TIMEOUT_MS = 105 * 60 * 1000; // 1h45min (broker 2h)
-const CLI_CODE_REVIEW_PROCESS_TIMEOUT_MS = 28 * 60 * 1000; // 28 min
+export { CLI_CODE_REVIEW_PROCESS_TIMEOUT_MS };
 const CHECK_IMPLEMENTATION_TIMEOUT_MS = 9 * 60 * 1000; // 9 min
 // One scan slice: the engine stops starting units at 20 min, the last unit and
 // the bookkeeping finish inside this.
