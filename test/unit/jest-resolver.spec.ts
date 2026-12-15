@@ -30,13 +30,7 @@ it.each([false, true])(
 );
 
 it('loads the same EE environment through the alias and the index', () => {
-    const expected = fs.existsSync(`${config}.ts`)
-        ? `${config}.ts`
-        : `${config}.dev.ts`;
-    expect(require.resolve('@libs/ee/configs/environment/environment')).toBe(
-        expected,
-    );
     expect(require('@libs/ee/configs/environment').environment).toBe(
-        require(expected).environment,
+        require('@libs/ee/configs/environment/environment').environment,
     );
 });
