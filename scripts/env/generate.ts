@@ -55,7 +55,7 @@ const INSTALLER_HELM_VALUES_OUT_ARG = process.argv.find((a) =>
 const INSTALLER_HELM_VALUES_OUT = INSTALLER_HELM_VALUES_OUT_ARG
     ? INSTALLER_HELM_VALUES_OUT_ARG.replace('--installer-helm-values-out=', '')
     : join(REPO_ROOT, '..', 'kodus-installer', 'charts', 'kodus', 'schema.generated.yaml');
-const POC_DIR = join(REPO_ROOT, '.env-preview');
+const POC_DIR = process.env.KODUS_ENV_OUT_DIR || join(REPO_ROOT, '.env-preview');
 
 const TARGETS = APPLY
     ? {
@@ -431,7 +431,7 @@ function main(): void {
     console.log(
         `  cloud:${cloudCount}  self-hosted:${selfHostedCount}  required:${requiredCount}  sensitive:${sensitiveCount}`,
     );
-    console.log(`Mode: ${APPLY ? 'APPLY (real targets)' : 'POC (.env-preview/)'}`);
+    console.log(`Mode: ${APPLY ? 'APPLY (real targets)' : `POC (${POC_DIR})`}`);
     console.log(`Wrote:`);
     console.log(`  ${TARGETS.envExample}`);
     console.log(`  ${TARGETS.envTemplate}`);
