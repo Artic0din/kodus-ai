@@ -227,7 +227,7 @@ jobs:
     test:
         name: Backend unit/integration tests
         needs: test-shard
-        if: always()
+        if: ${{ !cancelled() && needs.test-shard.result != 'cancelled' }}
         runs-on: ubuntu-latest
         environment: ci
         permissions:
@@ -266,7 +266,7 @@ jobs:
                   "
 
             - name: Report quality signal
-              if: always()
+              if: ${{ !cancelled() }}
               uses: ./.github/actions/report-signal
               with:
                   name: unit.jest
