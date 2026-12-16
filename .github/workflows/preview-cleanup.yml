@@ -28,6 +28,12 @@ jobs:
         if: github.event.pull_request.head.repo.full_name == github.repository
         runs-on: ubuntu-latest
         environment: Preview
+        env:
+            # Runo can still have VMs to destroy after the deploy token is removed.
+            CLEANUP_ENABLED: >-
+                ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN != ''
+                || vars.PREVIEW_RUNO_SERVER != ''
+                || secrets.PREVIEW_RUNO_TOKEN != '' }}
         timeout-minutes: 15
         permissions:
             contents: read
@@ -39,14 +45,17 @@ jobs:
             # the one ref that outlives them — and the job needs a checkout,
             # since destroy reads the recipe from it.
             - uses: actions/checkout@v6.0.2
+              if: env.CLEANUP_ENABLED == 'true'
               with:
                   ref: ${{ github.event.repository.default_branch }}
 
             - uses: oven-sh/setup-bun@v2
+              if: env.CLEANUP_ENABLED == 'true'
               with:
                   bun-version: latest
 
             - name: Install runo
+              if: env.CLEANUP_ENABLED == 'true'
               run: |
                   git clone --depth 1 --branch "$RUNO_REF" https://github.com/kodustech/runo.git "$RUNNER_TEMP/runo"
                   cd "$RUNNER_TEMP/runo"
@@ -54,6 +63,7 @@ jobs:
                   echo "RUNO=bun $RUNNER_TEMP/runo/bin/runo.ts" >> "$GITHUB_ENV"
 
             - name: Destroy the environment
+              if: env.CLEANUP_ENABLED == 'true'
               env:
                   RUNO_SERVER: ${{ vars.PREVIEW_RUNO_SERVER }}
                   RUNO_TOKEN: ${{ secrets.PREVIEW_RUNO_TOKEN }}
@@ -69,7 +79,7 @@ jobs:
                   $RUNO destroy --branch "$HEAD_REF" --recipe .kodus/workspace.preview.yaml
 
             - name: Mark the preview as gone
-              if: success()
+              if: env.CLEANUP_ENABLED == 'true'
               uses: actions/github-script@v9.0.0
               with:
                   script: |
