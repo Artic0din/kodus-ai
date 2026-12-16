@@ -569,6 +569,18 @@ async function businessValidationAction(
             return;
         }
 
+        if (
+            options.taskUrl?.trim() &&
+            response.verdict?.status === 'skipped' &&
+            response.verdict.reason === 'no_reference'
+        ) {
+            spinner.stop();
+            cliInfo(
+                'Business validation skipped. Kodus did not recognize the URL supplied with --task-url. Use a supported task URL or pass a task ID with --task-id.',
+            );
+            return;
+        }
+
         if (!globalOpts.quiet) {
             spinner.succeed(chalk.green('Business validation completed.'));
         }
