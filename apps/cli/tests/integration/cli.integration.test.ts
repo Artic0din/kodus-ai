@@ -329,6 +329,58 @@ describe('review integration', () => {
         expect(req!.headers['authorization']).toBeUndefined();
     });
 
+    it.each(['--commit', '--branch'])(
+        'sends the exact base and diff for %s on a tracked feature branch',
+        async (mode) => {
+            const cwd = await createTempGitRepo();
+            const git = async (...args: string[]) =>
+                (await execFileAsync('git', args, { cwd })).stdout.trim();
+            try {
+                await git('commit', '--allow-empty', '-qm', 'main');
+                await git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+                await git('checkout', '-qb', 'feature');
+                const file = path.join(cwd, 'feature.ts');
+                await fs.writeFile(file, 'const n = 1;\n');
+                await git('add', '.');
+                await git('commit', '-qm', 'feature');
+                const parent = await git('rev-parse', 'HEAD');
+                await fs.writeFile(file, 'const n = 2;\n');
+                await git('commit', '-qam', 'fix');
+                const fix = await git('rev-parse', 'HEAD');
+                await git('commit', '--allow-empty', '-qm', 'later');
+
+                await git('branch', 'tracking');
+                await git('branch', '--set-upstream-to=tracking', 'feature');
+                const [target, base, tip] =
+                    mode === '--commit'
+                        ? ['HEAD~1', parent, fix]
+                        : [
+                              'origin/main',
+                              await git('rev-parse', 'origin/main'),
+                              await git('rev-parse', 'HEAD'),
+                          ];
+
+                const result = await runCli(
+                    ['review', mode, target, '--format', 'json'],
+                    {
+                        cwd,
+                    },
+                );
+                expect(result.exitCode).toBe(0);
+                const request = mockServer.requests.find(
+                    (r) => r.url === '/cli/review',
+                );
+                expect(request?.body).toMatchObject({
+                    commitSha: tip,
+                    mergeBaseSha: base,
+                    diff: (await git('diff', base, tip)) + '\n',
+                });
+            } finally {
+                await fs.rm(cwd, { recursive: true, force: true });
+            }
+        },
+    );
+
     it('sends diff in request body', async () => {
         await runCli(['review', '--fast', '--format', 'json']);
 

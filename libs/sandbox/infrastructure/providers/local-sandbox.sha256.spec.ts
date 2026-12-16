@@ -65,6 +65,46 @@ describe.each(['sha1', 'sha256'])(
         });
         afterAll(() => rmSync(root, { recursive: true, force: true }));
 
+        it('applies the entire CLI patch to the requested parent', async () => {
+            const sandbox = await new LocalSandboxService(
+                {} as any,
+            ).createSandboxWithRepo({
+                cloneUrl: remote,
+                branch: 'feature',
+                authToken: '',
+                checkoutSha: headSha,
+                platform: PlatformType.GITHUB,
+                unifiedDiff:
+                    'diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-hello\n+fixed\n',
+            });
+            try {
+                const result = await sandbox.run(
+                    'git rev-parse HEAD && cat a.txt && git status --porcelain',
+                );
+                expect(result.stdout.trim()).toBe(
+                    `${headSha}\nfixed\nM  a.txt`,
+                );
+            } finally {
+                await sandbox.cleanup();
+            }
+        });
+
+        it('refuses a CLI patch against the wrong checkout', async () => {
+            const service = new LocalSandboxService({} as any);
+            const result = service.createSandboxWithRepo({
+                cloneUrl: remote,
+                branch: 'feature',
+                authToken: '',
+                checkoutSha: headSha,
+                platform: PlatformType.GITHUB,
+                unifiedDiff:
+                    'diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-feature\n+fixed\n',
+            });
+            await expect(
+                result.then((sandbox) => sandbox.cleanup()),
+            ).rejects.toThrow('Could not apply the CLI diff');
+        });
+
         it('checks out the pull request head', async () => {
             const sandbox = await new LocalSandboxService(
                 {} as any,
