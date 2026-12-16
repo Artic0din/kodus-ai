@@ -266,7 +266,7 @@ jobs:
                   "
 
             - name: Report quality signal
-              if: always()
+              if: ${{ !cancelled() }}
               uses: ./.github/actions/report-signal
               with:
                   name: unit.jest
