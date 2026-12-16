@@ -3,6 +3,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { CliDiffError } from './cli-diff';
 import { E2BSandboxService } from '@libs/sandbox/infrastructure/providers/e2b-sandbox.service';
 import { LocalSandboxService } from '@libs/sandbox/infrastructure/providers/local-sandbox.service';
 import { RuntimeSandboxError } from '@libs/sandbox/infrastructure/providers/runtime-sandbox.client';
@@ -393,6 +394,30 @@ describe('the egress of a runtime sandbox for a review', () => {
         });
         await expect(new RuntimeSandboxService(conf({}), client as any).createSandboxWithRepo(params)).rejects.toBeDefined();
         expect(events.filter((e) => e.includes('git init'))).toHaveLength(1);
+    });
+
+    it('releases the runtime sandbox when Git rejects a malformed CLI patch', async () => {
+        const { client, events } = recording();
+        const record = client.op.getMockImplementation()!;
+        client.op.mockImplementation(async (ref, step, op) => {
+            const result = await record(ref, step, op);
+            if (op.op === 'exec' && op.command.includes('git apply')) {
+                return {
+                    ok: true,
+                    exec: { stdout: '', stderr: 'error: corrupt patch at line 5', exitCode: 128 },
+                };
+            }
+            return result;
+        });
+        const service = new RuntimeSandboxService(conf({}), client as any);
+        await expect(service.createSandboxWithRepo({
+            ...params,
+            checkoutSha: 'a'.repeat(40),
+            unifiedDiff: 'malformed patch',
+        })).rejects.toBeInstanceOf(CliDiffError);
+        expect(events).toContainEqual(expect.stringContaining('LC_ALL=C git apply'));
+        expect(client.seal).not.toHaveBeenCalled();
+        expect(client.release).toHaveBeenCalledTimes(1);
     });
 
     it('is not sealed when the checkout fails, and the sandbox is released', async () => {
