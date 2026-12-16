@@ -1278,13 +1278,12 @@ export class E2BSandboxService implements ISandboxProvider {
                     const path = '/tmp/kodus-cli.patch';
                     await sandbox.files.write(path, patch);
                     try {
-                        const result = await sandbox.commands.run(
-                            `cd ${REPO_DIR} && git ${CLI_APPLY_ARGS.join(' ')} ${path}`,
+                        return await sandbox.commands.run(
+                            `cd ${REPO_DIR} && LC_ALL=C git ${CLI_APPLY_ARGS.join(' ')} ${path}`,
                             { timeoutMs: TIMEOUTS.COMMAND_LONG_MS },
                         );
-                        return result.exitCode;
                     } catch (error) {
-                        if (error instanceof CommandExitError) return error.exitCode;
+                        if (error instanceof CommandExitError) return error;
                         throw error;
                     }
                 });

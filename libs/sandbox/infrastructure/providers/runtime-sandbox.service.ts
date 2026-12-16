@@ -531,10 +531,9 @@ export class RuntimeSandboxService implements ISandboxProvider {
                 await applyCliDiff(params.unifiedDiff, async (patch) => {
                     const path = '.kody-cli.patch';
                     await sandbox.writeBytes(path, Buffer.from(patch, 'utf8'));
-                    const result = await sandbox.run(
-                        `cd ${REPO} && git ${CLI_APPLY_ARGS.join(' ')} ../${path}`,
+                    return sandbox.run(
+                        `cd ${REPO} && LC_ALL=C git ${CLI_APPLY_ARGS.join(' ')} ../${path}`,
                     );
-                    return result.exitCode;
                 });
             }
             const baseBranch = await this.fetchBaseBranch(

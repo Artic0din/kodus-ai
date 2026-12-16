@@ -452,15 +452,21 @@ export class LocalSandboxService implements ISandboxProvider {
                         await execFileAsync(
                             'git',
                             ['-C', tempDir, ...CLI_APPLY_ARGS, patchPath],
-                            { timeout: CLONE_TIMEOUT_MS, env: sandboxEnv() },
+                            {
+                                timeout: CLONE_TIMEOUT_MS,
+                                env: sandboxEnv({ LC_ALL: 'C' }),
+                            },
                         );
                     } catch (error) {
-                        const code = (error as { code?: unknown }).code;
-                        if (typeof code === 'number') return code;
-                        throw error;
+                        const { code, stderr } = error as {
+                            code?: unknown;
+                            stderr?: string;
+                        };
+                        if (typeof code !== 'number') throw error;
+                        return { exitCode: code, stderr };
                     }
                     await rm(patchPath);
-                    return 0;
+                    return { exitCode: 0 };
                 });
             }
 
