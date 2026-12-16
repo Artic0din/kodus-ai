@@ -4,28 +4,13 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const REPO_ROOT = join(__dirname, '..', '..');
 
 type Target = { name: string; generated: string; committed: string };
-
-const tmp = mkdtempSync(join(tmpdir(), 'kodus-env-drift-'));
-
-// Run the generator in this same Node with ts-node's hook, without a shell:
-// the path is one argument, so a checkout path with spaces stays whole.
-execFileSync(
-    process.execPath,
-    ['-r', 'ts-node/register', join(__dirname, 'generate.ts')],
-    {
-        cwd: REPO_ROOT,
-        env: { ...process.env, KODUS_ENV_OUT_DIR: tmp },
-        stdio: 'inherit',
-    },
-);
 
 // Local drift check — only repos that live inside kodus-ai are checked here.
 // The kodus-installer drift check runs in CI (env-sync-release.yml) against
@@ -33,17 +18,17 @@ execFileSync(
 const targets: Target[] = [
     {
         name: 'kodus-ai/.env.example',
-        generated: join(REPO_ROOT, '.env-preview', 'kodus-ai.env.example'),
+        generated: 'kodus-ai.env.example',
         committed: join(REPO_ROOT, '.env.example'),
     },
     {
         name: 'kodus-ai/.env.template',
-        generated: join(REPO_ROOT, '.env-preview', 'kodus-ai.env.template'),
+        generated: 'kodus-ai.env.template',
         committed: join(REPO_ROOT, '.env.template'),
     },
     {
         name: 'docs/_snippets/env-vars-generated.mdx',
-        generated: join(REPO_ROOT, '.env-preview', 'env-vars-generated.mdx'),
+        generated: 'env-vars-generated.mdx',
         committed: join(
             REPO_ROOT,
             'docs',
@@ -53,21 +38,38 @@ const targets: Target[] = [
     },
 ];
 
+const tmp = mkdtempSync(join(tmpdir(), 'kodus-env-drift-'));
 let drifted = 0;
-for (const t of targets) {
-    if (!existsSync(t.committed)) {
-        console.error(`MISSING: ${t.committed}`);
-        drifted += 1;
-        continue;
+try {
+    // Run the generator in this same Node with ts-node's hook, without a shell:
+    // the path is one argument, so a checkout path with spaces stays whole.
+    execFileSync(
+        process.execPath,
+        ['-r', 'ts-node/register', join(__dirname, 'generate.ts')],
+        {
+            cwd: REPO_ROOT,
+            env: { ...process.env, KODUS_ENV_OUT_DIR: tmp },
+            stdio: 'inherit',
+        },
+    );
+
+    for (const t of targets) {
+        if (!existsSync(t.committed)) {
+            console.error(`MISSING: ${t.committed}`);
+            drifted += 1;
+            continue;
+        }
+        const gen = readFileSync(join(tmp, t.generated), 'utf-8');
+        const com = readFileSync(t.committed, 'utf-8');
+        if (gen.trim() !== com.trim()) {
+            console.error(`DRIFT: ${t.name}`);
+            drifted += 1;
+        } else {
+            console.log(`OK:    ${t.name}`);
+        }
     }
-    const gen = readFileSync(t.generated, 'utf-8');
-    const com = readFileSync(t.committed, 'utf-8');
-    if (gen.trim() !== com.trim()) {
-        console.error(`DRIFT: ${t.name}`);
-        drifted += 1;
-    } else {
-        console.log(`OK:    ${t.name}`);
-    }
+} finally {
+    rmSync(tmp, { recursive: true, force: true });
 }
 
 if (drifted > 0) {
