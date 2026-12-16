@@ -37,11 +37,11 @@ it('skips only when deployment and both Runo settings are absent', () => {
 });
 
 function runDestroy(overrides: Record<string, string> = {}) {
-    const stub = 'runo() { printf "%s\\n" "$@"; return "$EXIT_CODE"; }';
+    const stub = 'bun() { printf "%s\\n" "$@"; return "$EXIT_CODE"; }';
     return spawnSync('bash', ['-ec', `${stub}\n${destroy.run}`], {
         encoding: 'utf8',
         env: {
-            RUNO: 'runo',
+            RUNO: 'bun /runner/runo/bin/runo.ts',
             RUNO_SERVER: 'https://preview.invalid',
             RUNO_TOKEN: 'test-only',
             HEAD_REF: 'fix/preview;echo',
@@ -63,6 +63,7 @@ it('destroys every profile of the configured branch without logging credentials'
     expect(result.status).toBe(0);
     expect(result.stderr).toBe('');
     expect(result.stdout.trim().split('\n')).toEqual([
+        '/runner/runo/bin/runo.ts',
         'destroy',
         '--branch',
         'fix/preview;echo',
