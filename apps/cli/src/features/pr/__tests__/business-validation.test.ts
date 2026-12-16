@@ -61,7 +61,10 @@ function program(): Command {
         .addCommand(createPrCommand());
 }
 
-async function run(args: string[], after: string[] = []): Promise<string> {
+async function run(
+    args: string[],
+    options = ['--task-id', 'AB#8'],
+): Promise<string> {
     const writes: string[] = [];
     vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
         writes.push(String(chunk));
@@ -76,9 +79,7 @@ async function run(args: string[], after: string[] = []): Promise<string> {
         ...args,
         'pr',
         'business-validation',
-        '--task-id',
-        'AB#8',
-        ...after,
+        ...options,
     ]);
     return writes.join('');
 }
@@ -191,7 +192,7 @@ describe('kodus pr business-validation', () => {
     it('prints a dry run as JSON in structured mode, without calling the API', async () => {
         vi.mocked(reviewService.triggerBusinessValidation).mockClear();
         const output = JSON.parse(
-            await run(['--format', 'json'], ['--dry-run']),
+            await run(['--format', 'json'], ['--task-id', 'AB#8', '--dry-run']),
         );
 
         expect(output).toMatchObject({
@@ -200,7 +201,9 @@ describe('kodus pr business-validation', () => {
         });
         expect(reviewService.triggerBusinessValidation).not.toHaveBeenCalled();
 
-        const agent = JSON.parse(await run(['--agent'], ['--dry-run']));
+        const agent = JSON.parse(
+            await run(['--agent'], ['--task-id', 'AB#8', '--dry-run']),
+        );
         expect(agent).toMatchObject({ ok: true, data: { dryRun: true } });
     });
 
@@ -211,5 +214,80 @@ describe('kodus pr business-validation', () => {
             'MISSING        AC #2 Defaults to comfortable',
         );
         expect(() => JSON.parse(output)).toThrow();
+    });
+
+    describe('when validation is skipped', () => {
+        const url = 'https://tracker.example.invalid/issues/42';
+        const message = "This pull request doesn't reference a task.";
+        const skipped = {
+            ...response,
+            command: `@kody -v business-logic ${url}`,
+            taskReference: url,
+            result: message,
+            verdict: {
+                status: 'skipped' as const,
+                reason: 'no_reference',
+                message,
+                passed: false,
+                tasks: [],
+            },
+        };
+
+        it('explains that an explicit task URL was unrecognized', async () => {
+            vi.mocked(
+                reviewService.triggerBusinessValidation,
+            ).mockResolvedValue(skipped);
+
+            const output = await run([], ['--task-url', url]);
+
+            expect(output).toContain(
+                'did not recognize the URL supplied with --task-url',
+            );
+            expect(output).not.toContain(message);
+        });
+
+        it('keeps the original message when no task was supplied', async () => {
+            vi.mocked(
+                reviewService.triggerBusinessValidation,
+            ).mockResolvedValue({
+                ...skipped,
+                command: '@kody -v business-logic',
+                taskReference: undefined,
+            });
+
+            expect(await run([], [])).toContain(message);
+        });
+
+        it('preserves the JSON verdict for an unrecognized URL', async () => {
+            vi.mocked(
+                reviewService.triggerBusinessValidation,
+            ).mockResolvedValue(skipped);
+
+            const output = await run(['--format', 'json'], ['--task-url', url]);
+
+            expect(JSON.parse(output)).toEqual({
+                command: skipped.command,
+                repository: skipped.repositoryName,
+                task: url,
+                ...skipped.verdict,
+            });
+        });
+
+        it('keeps other skip reasons for explicit URLs', async () => {
+            const result = 'The tracker is unavailable.';
+            vi.mocked(
+                reviewService.triggerBusinessValidation,
+            ).mockResolvedValue({
+                ...skipped,
+                result,
+                verdict: {
+                    ...skipped.verdict,
+                    reason: 'tracker_unavailable',
+                    message: result,
+                },
+            });
+
+            expect(await run([], ['--task-url', url])).toContain(result);
+        });
     });
 });
