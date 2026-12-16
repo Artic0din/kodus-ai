@@ -1,3 +1,4 @@
+import { CliDiffError } from '@libs/sandbox/infrastructure/providers/cli-diff';
 import { CloneParamsResolverService } from '../services/clone-params-resolver.service';
 import { createLogger } from '@libs/core/log/logger';
 import { Inject, Injectable, Optional } from '@nestjs/common';
@@ -129,10 +130,13 @@ export class CreateSandboxStage extends BasePipelineStage<CodeReviewPipelineCont
             return context;
         }
 
-        // Build a stable per-PR key for lease coordination.
-        // CLI mode uses branch name instead of PR number.
+        // A warm checkout sync resets the tree without replaying the patch.
+        const singleUse = !!cliContext?.cliRawDiff;
+        const cliLeaseKey = singleUse
+            ? cliContext.correlationId
+            : cliContext?.gitContext?.branch;
         const prKey = isCliMode
-            ? `${context.organizationAndTeamData?.organizationId}:${context.repository?.id}:cli:${cliContext?.gitContext?.branch ?? 'unknown'}`
+            ? `${context.organizationAndTeamData?.organizationId}:${context.repository?.id}:cli:${cliLeaseKey ?? 'unknown'}`
             : `${context.organizationAndTeamData?.organizationId}:${context.repository?.id}:${context.pullRequest?.number}`;
 
         try {
@@ -192,9 +196,7 @@ export class CreateSandboxStage extends BasePipelineStage<CodeReviewPipelineCont
                 { signal: context.parentSignal },
             );
 
-            // Override cleanup so it releases the lease (pause) rather than
-            // killing the sandbox. 30s idle window — see
-            // REVIEW_IDLE_TIMEOUT_MS rationale. Releases once: AgentReviewStage
+            // Only reusable checkouts need an idle window. AgentReviewStage
             // releases after its last read of the checkout (#2628), an Ultra
             // review after its last run, and the observer's call at pipeline
             // end is the fallback for a review that never got there. Every
@@ -205,7 +207,7 @@ export class CreateSandboxStage extends BasePipelineStage<CodeReviewPipelineCont
             let release: Promise<void> | undefined;
             sandbox.cleanup = () =>
                 (release ??= this.leaseManager.release(leaseId, {
-                    idleMs: REVIEW_IDLE_TIMEOUT_MS,
+                    idleMs: singleUse ? 0 : REVIEW_IDLE_TIMEOUT_MS,
                 }));
 
             this.logger.log({
@@ -261,6 +263,15 @@ export class CreateSandboxStage extends BasePipelineStage<CodeReviewPipelineCont
                 };
             });
         } catch (err) {
+            if (err instanceof CliDiffError) {
+                this.logger.warn({
+                    message: err.message,
+                    context: this.stageName,
+                });
+                return this.updateContext(context, (draft) => {
+                    draft.sandboxUnavailableDetail = err.message;
+                });
+            }
             // A mid-acquire invalidation is a SUPERSEDE, not a failure: the PR
             // was closed or force-pushed, so this review is moot (a force-push
             // re-triggers a fresh review on the new head). Log it as such
@@ -371,6 +382,12 @@ export class CreateSandboxStage extends BasePipelineStage<CodeReviewPipelineCont
                     prNumber: context?.pullRequest?.number,
                 },
             });
+            if (cliContext?.gitContext?.mergeBaseSha && cliContext.cliRawDiff) {
+                return this.updateContext(context, (draft) => {
+                    draft.sandboxUnavailableDetail =
+                        'Could not prepare the sandbox. Review continued from the supplied changes. Check that the remote has the base commit.';
+                });
+            }
             return context;
         }
     }

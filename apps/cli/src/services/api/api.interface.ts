@@ -60,12 +60,7 @@ export interface GitMetrics {
     gitRemote?: string;
     branch?: string;
     commitSha?: string;
-    /**
-     * Merge-base between HEAD and the upstream default branch. Sent so the
-     * sandbox can checkout this commit (always present on the remote) and
-     * apply the local diff on top — works for branches not yet pushed and
-     * for uncommitted changes.
-     */
+    /** Sandbox checkout SHA. For --commit this is the selected commit's first parent. */
     mergeBaseSha?: string;
     inferredPlatform?: 'GITHUB' | 'GITLAB' | 'BITBUCKET' | 'AZURE_REPOS';
     cliVersion?: string;

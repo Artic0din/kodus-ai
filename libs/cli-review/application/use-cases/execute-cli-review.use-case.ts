@@ -68,12 +68,6 @@ interface GitContext {
     remote?: string;
     branch?: string;
     commitSha?: string;
-    /**
-     * Merge-base between HEAD and the upstream default branch on the user's
-     * machine (git merge-base HEAD origin/main). Used by the sandbox stage
-     * to checkout a commit that exists on the remote and apply the local
-     * diff on top — works when the branch isn't pushed yet.
-     */
     mergeBaseSha?: string;
     /**
      * Optional GitHub personal access token. Only meaningful in trial mode
@@ -345,9 +339,6 @@ export class ExecuteCliReviewUseCase implements IUseCase {
                       }
                     : undefined,
 
-                // Raw diff for the sandbox stage to `git apply` on top of the
-                // merge-base SHA — recreates branches not yet pushed and
-                // uncommitted working-tree changes inside the sandbox.
                 cliRawDiff: input.diff,
 
                 // Pipeline metadata — populate lastExecution with the real

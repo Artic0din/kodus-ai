@@ -3,11 +3,12 @@
  * SHA-1 repository `git init` creates by default.
  */
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { PlatformType } from '@libs/core/domain/enums';
+import { CliDiffError } from './cli-diff';
 import { LocalSandboxService } from './local-sandbox.service';
 
 jest.mock('@libs/ee/configs/environment', () => ({
@@ -64,6 +65,83 @@ describe.each(['sha1', 'sha256'])(
             git(work, 'push', '-q', remote, 'HEAD:refs/pull/1/head');
         });
         afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+        it('applies the entire CLI patch to the requested parent', async () => {
+            const sandbox = await new LocalSandboxService(
+                {} as any,
+            ).createSandboxWithRepo({
+                cloneUrl: remote,
+                branch: 'feature',
+                authToken: '',
+                checkoutSha: headSha,
+                platform: PlatformType.GITHUB,
+                unifiedDiff:
+                    'diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-hello\n+fixed\n',
+            });
+            try {
+                const result = await sandbox.run(
+                    'git rev-parse HEAD && cat a.txt && git status --porcelain',
+                );
+                expect(result.stdout.trim()).toBe(
+                    `${headSha}\nfixed\nM  a.txt`,
+                );
+            } finally {
+                await sandbox.cleanup();
+            }
+        });
+
+        it('refuses a CLI patch against the wrong checkout', async () => {
+            const service = new LocalSandboxService({} as any);
+            const result = service.createSandboxWithRepo({
+                cloneUrl: remote,
+                branch: 'feature',
+                authToken: '',
+                checkoutSha: headSha,
+                platform: PlatformType.GITHUB,
+                unifiedDiff:
+                    'diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-feature\n+fixed\n',
+            });
+            await expect(
+                result.then((sandbox) => sandbox.cleanup()),
+            ).rejects.toThrow('Could not apply the CLI diff');
+        });
+
+        it('recognises malformed CLI patches under a non-English worker locale', async () => {
+            // Record the real invocation even on hosts without Git translations.
+            const wrapper = join(root, 'git');
+            writeFileSync(
+                wrapper,
+                [
+                    '#!/bin/sh',
+                    'case " $* " in *" apply "*) printf %s "$LC_ALL" > "$0.locale" ;; esac',
+                    'PATH="${PATH#*:}" exec git "$@"',
+                ].join('\n'),
+                { mode: 0o755 },
+            );
+            const env = jest.replaceProperty(process, 'env', {
+                ...process.env,
+                PATH: `${root}:${process.env.PATH}`,
+                LC_ALL: 'de_DE.UTF-8',
+                LANG: 'de_DE.UTF-8',
+            });
+            try {
+                const service = new LocalSandboxService({} as any);
+                const result = service.createSandboxWithRepo({
+                    cloneUrl: remote,
+                    branch: 'feature',
+                    authToken: '',
+                    checkoutSha: headSha,
+                    platform: PlatformType.GITHUB,
+                    unifiedDiff: 'no patch here',
+                });
+                await expect(
+                    result.then((sandbox) => sandbox.cleanup()),
+                ).rejects.toBeInstanceOf(CliDiffError);
+                expect(readFileSync(`${wrapper}.locale`, 'utf8')).toBe('C');
+            } finally {
+                env.restore();
+            }
+        });
 
         it('checks out the pull request head', async () => {
             const sandbox = await new LocalSandboxService(

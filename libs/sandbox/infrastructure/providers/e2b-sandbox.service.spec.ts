@@ -40,6 +40,7 @@ jest.mock('e2b', () => {
 });
 
 import { CommandExitError, Sandbox } from 'e2b';
+import { isRepositorySpecificSandboxFailure } from '../services/sandbox-create-circuit-breaker';
 import { classifyGraphJobError } from '@libs/code-review/workflow/graph-job-failure';
 import { ErrorClassification } from '@libs/core/workflow/domain/enums/error-classification.enum';
 
@@ -1696,6 +1697,7 @@ describe('E2B review user lockdown', () => {
     const createWith = async (
         sbx: ReturnType<typeof fakeSandbox>,
         includeParentCommit = false,
+        withDiff = false,
     ) => {
         (Sandbox as any).create = jest.fn().mockResolvedValue(sbx);
         const config = {
@@ -1713,9 +1715,46 @@ describe('E2B review user lockdown', () => {
             branch: 'feature',
             prNumber: 1,
             includeParentCommit,
+            ...(withDiff && { checkoutSha: 'a'.repeat(40), unifiedDiff: 'diff' }),
             platform: PlatformType.GITHUB,
         });
     };
+
+    it.each([
+        ['fatal: Unable to create .git/index.lock: File exists', false],
+        ["error: can't open patch 'a': No such file or directory", false],
+        ['error: git apply: bad git-diff - expected /dev/null on line 2', true],
+        ['error: patch with only garbage at line 4', true],
+        ['error: invalid mode on line 2: bad', true],
+        ['error: new file a depends on old contents', true],
+        ['error: corrupt patch at line 5', true],
+        ['error: No valid patches in input', true],
+    ] as const)(
+        'classifies git apply exit 128 for %s',
+        async (stderr, rejected) => {
+            const sbx = fakeSandbox(`${PRIVILEGES_DROPPED_MARKER}\n`);
+            sbx.files.write.mockImplementationOnce(async () => {
+                sbx.commands.run.mockRejectedValueOnce(
+                    new CommandExitError({ stdout: '', stderr, exitCode: 128 }),
+                );
+            });
+            const error = await createWith(sbx, false, true).catch(
+                (err) => err,
+            );
+            expect(error).toBeInstanceOf(Error);
+            expect(isRepositorySpecificSandboxFailure(error)).toBe(rejected);
+            expect(error.message).not.toContain(stderr);
+            expect(sbx.kill).toHaveBeenCalled();
+        },
+    );
+
+    it('preserves patch upload failures for sandbox retries', async () => {
+        const sbx = fakeSandbox(`${PRIVILEGES_DROPPED_MARKER}\n`);
+        const failure = new Error('provider rate limit');
+        sbx.files.write.mockRejectedValueOnce(failure);
+        await expect(createWith(sbx, false, true)).rejects.toBe(failure);
+        expect(sbx.kill).toHaveBeenCalled();
+    });
 
     it('fetches the parent only when the graph checkout requests it', async () => {
         for (const includeParent of [false, true]) {

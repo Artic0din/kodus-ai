@@ -1,8 +1,11 @@
+import type { ReviewRange } from '../../types/cli.js';
+
 type ReviewDiffGit = {
     setVerbose(verbose: boolean): void;
     getDiffForFiles(files: string[]): Promise<string>;
-    getDiffForBranch(branch: string): Promise<string>;
-    getDiffForCommit(commit: string): Promise<string>;
+    getRevisionDiff(
+        target: { commit: string } | { branch: string },
+    ): Promise<{ diff: string; range: ReviewRange }>;
     getStagedDiff(): Promise<string>;
     getWorkingTreeDiff(): Promise<string>;
 };
@@ -21,11 +24,12 @@ export async function resolveReviewDiff({
     };
     verbose?: boolean;
     git: ReviewDiffGit;
-}): Promise<{ diff: string; verboseMessages: string[] }> {
+}): Promise<{ diff: string; range?: ReviewRange; verboseMessages: string[] }> {
     git.setVerbose(!!verbose);
 
     const verboseMessages: string[] = [];
     let diff: string;
+    let range: ReviewRange | undefined;
 
     if (files.length > 0) {
         if (verbose) {
@@ -34,20 +38,18 @@ export async function resolveReviewDiff({
             );
         }
         diff = await git.getDiffForFiles(files);
-    } else if (options.branch) {
+    } else if (options.branch || options.commit) {
+        const target = options.branch
+            ? { branch: options.branch }
+            : { commit: options.commit! };
         if (verbose) {
             verboseMessages.push(
-                `[verbose] Getting diff for branch: ${options.branch}`,
+                options.branch
+                    ? `[verbose] Getting diff for branch: ${options.branch}`
+                    : `[verbose] Getting diff for commit: ${options.commit}`,
             );
         }
-        diff = await git.getDiffForBranch(options.branch);
-    } else if (options.commit) {
-        if (verbose) {
-            verboseMessages.push(
-                `[verbose] Getting diff for commit: ${options.commit}`,
-            );
-        }
-        diff = await git.getDiffForCommit(options.commit);
+        ({ diff, range } = await git.getRevisionDiff(target));
     } else if (options.staged) {
         if (verbose) {
             verboseMessages.push('[verbose] Getting staged diff only');
@@ -78,5 +80,5 @@ export async function resolveReviewDiff({
         }
     }
 
-    return { diff, verboseMessages };
+    return { diff, range, verboseMessages };
 }

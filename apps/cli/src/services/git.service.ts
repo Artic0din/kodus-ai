@@ -3,7 +3,12 @@ import fs from 'fs/promises';
 import path from 'path';
 import chalk from 'chalk';
 import type { FileContent } from '../types/review.js';
-import type { FileDiff, GitInfo, PlatformType } from '../types/cli.js';
+import type {
+    FileDiff,
+    GitInfo,
+    PlatformType,
+    ReviewRange,
+} from '../types/cli.js';
 import { cliDebug } from '../utils/logger.js';
 import {
     extractOrgRepoFromRemote,
@@ -150,7 +155,7 @@ class GitService {
 
         const staged = await this.git.diff(['--cached']);
         const unstaged = await this.git.diff();
-        const result = `${staged}\n${unstaged}`.trim();
+        const result = [staged, unstaged].filter(Boolean).join('\n');
 
         if (this.verbose) {
             cliDebug(
@@ -186,6 +191,41 @@ class GitService {
         }
 
         return diff;
+    }
+
+    private async resolveCommit(ref: string): Promise<string> {
+        return (
+            await this.git.revparse([
+                '--verify',
+                '--end-of-options',
+                `${ref}^{commit}`,
+            ])
+        ).trim();
+    }
+
+    async getRevisionDiff(
+        target: { commit: string } | { branch: string },
+    ): Promise<{ diff: string; range: ReviewRange }> {
+        await this.ensureRepo();
+        // Pin both ends before diffing so moving refs cannot change the
+        // sandbox checkout between generating the patch and sending it.
+        const commitSha = await this.resolveCommit(
+            'commit' in target ? target.commit : 'HEAD',
+        );
+        const mergeBaseSha =
+            'commit' in target
+                ? await this.resolveCommit(`${commitSha}^`)
+                : (
+                      await this.git.raw([
+                          'merge-base',
+                          commitSha,
+                          await this.resolveCommit(target.branch),
+                      ])
+                  ).trim();
+        return {
+            diff: await this.git.diff([mergeBaseSha, commitSha]),
+            range: { commitSha, mergeBaseSha },
+        };
     }
 
     async getDiffForCommit(commitSha: string): Promise<string> {
@@ -250,7 +290,7 @@ class GitService {
             }
         }
 
-        const result = diffs.join('\n').trim();
+        const result = diffs.join('\n');
 
         if (this.verbose) {
             cliDebug(
@@ -442,7 +482,7 @@ class GitService {
         }
     }
 
-    async getGitInfo(): Promise<GitInfo> {
+    async getGitInfo(range?: ReviewRange): Promise<GitInfo> {
         const info: GitInfo = {
             userEmail: undefined,
             remote: undefined,
@@ -466,6 +506,10 @@ class GitService {
             info.branch = await this.getCurrentBranch();
         } catch {
             // Not on a branch (detached HEAD)
+        }
+
+        if (range) {
+            return { ...info, ...range };
         }
 
         try {

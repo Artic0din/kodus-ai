@@ -12,12 +12,7 @@ import {
     checkTrialStatus,
 } from '../../utils/rate-limit.js';
 import { exitWithCode } from '../../utils/cli-exit.js';
-import {
-    cliDebug,
-    cliError,
-    cliInfo,
-    cliWarn,
-} from '../../utils/logger.js';
+import { cliDebug, cliError, cliInfo, cliWarn } from '../../utils/logger.js';
 import { createCommandContext } from '../../utils/command-context.js';
 import {
     buildAgentErrorEnvelope,
@@ -51,7 +46,7 @@ import {
     countHunkAnnotations,
 } from './hunk-context.js';
 import { ApiError } from '../../types/errors.js';
-import type { GlobalOptions } from '../../types/cli.js';
+import type { GlobalOptions, ReviewRange } from '../../types/cli.js';
 import type { ReviewResult, TrialReviewResult } from '../../types/review.js';
 
 type ReviewCommandOptions = {
@@ -195,9 +190,13 @@ async function reviewAction(
                 spinner.text = chalk.cyan('Getting file changes...');
             }
 
-            let diff = await getDiff(files, options, globalOpts.verbose);
+            const { diff: rawDiff, range } = await getDiff(
+                files,
+                options,
+                globalOpts.verbose,
+            );
 
-            if (!diff) {
+            if (!rawDiff) {
                 await handleNoChanges(
                     ctx,
                     spinner,
@@ -219,8 +218,8 @@ async function reviewAction(
                 );
             }
 
-            diff = await contextService.enrichDiffWithContext(
-                diff,
+            const diff = await contextService.enrichDiffWithContext(
+                rawDiff,
                 options.context,
                 globalOpts.verbose,
             );
@@ -243,6 +242,7 @@ async function reviewAction(
                         staged: options.staged,
                         commit: options.commit,
                         branch: options.branch,
+                        range,
                         focus: options.focus,
                         heavy: options.heavy,
                         balanced: options.balanced,
@@ -294,6 +294,7 @@ async function reviewAction(
                     ctx,
                     globalOpts,
                     githubPat: resolveTrialGithubPat(options),
+                    range,
                     heavy: options.heavy,
                 });
 
@@ -320,9 +321,13 @@ async function reviewAction(
                 spinner.text = chalk.cyan('Getting file changes...');
             }
 
-            let diff = await getDiff(files, options, globalOpts.verbose);
+            const { diff: rawDiff, range } = await getDiff(
+                files,
+                options,
+                globalOpts.verbose,
+            );
 
-            if (!diff) {
+            if (!rawDiff) {
                 await handleNoChanges(
                     ctx,
                     spinner,
@@ -344,8 +349,8 @@ async function reviewAction(
                 );
             }
 
-            diff = await contextService.enrichDiffWithContext(
-                diff,
+            const diff = await contextService.enrichDiffWithContext(
+                rawDiff,
                 options.context,
                 globalOpts.verbose,
             );
@@ -362,8 +367,12 @@ async function reviewAction(
 
             const trialResult = await reviewService.trialAnalyze(diff, {
                 githubPat: resolveTrialGithubPat(options),
+                range,
             });
             result = withHeavyTrialNotice(trialResult, options.heavy);
+            for (const notice of trialResult.notices ?? []) {
+                warnNotice(notice, spinner, ctx, globalOpts);
+            }
             if (!globalOpts.quiet && !ctx.isAgent) {
                 spinner.succeed(
                     chalk.green(formatTrialCompletionMessage(trialResult)),
@@ -633,6 +642,7 @@ async function runTrialFallback({
     ctx,
     globalOpts,
     githubPat,
+    range,
     heavy,
 }: {
     diff: string;
@@ -640,6 +650,7 @@ async function runTrialFallback({
     ctx: ReturnType<typeof createCommandContext>;
     globalOpts: GlobalOptions;
     githubPat?: string;
+    range?: ReviewRange;
     heavy?: boolean;
 }): Promise<TrialReviewResult | null> {
     if (!globalOpts.quiet && !ctx.isAgent) {
@@ -663,12 +674,18 @@ async function runTrialFallback({
         reviewService.setVerbose(true);
     }
 
-    const trialResult = await reviewService.trialAnalyze(diff, { githubPat });
+    const trialResult = await reviewService.trialAnalyze(diff, {
+        githubPat,
+        range,
+    });
 
     if (!globalOpts.quiet && !ctx.isAgent) {
         spinner.succeed(chalk.green(formatTrialCompletionMessage(trialResult)));
     }
 
+    for (const notice of trialResult.notices ?? []) {
+        warnNotice(notice, spinner, ctx, globalOpts);
+    }
     return withHeavyTrialNotice(trialResult, heavy);
 }
 
@@ -728,7 +745,7 @@ async function getDiff(
     files: string[],
     options: Pick<ReviewCommandOptions, 'staged' | 'commit' | 'branch'>,
     verbose?: boolean,
-): Promise<string> {
+): Promise<{ diff: string; range?: ReviewRange }> {
     const result = await resolveReviewDiff({
         files,
         options,
@@ -740,7 +757,7 @@ async function getDiff(
         cliDebug(chalk.dim(message));
     });
 
-    return result.diff;
+    return result;
 }
 
 export const reviewCommand = createReviewCommand();

@@ -6,12 +6,7 @@ export interface CliGitContext {
     remote?: string;
     branch?: string;
     commitSha?: string;
-    /**
-     * Merge-base between HEAD and the upstream default branch. Used by the
-     * sandbox to checkout a commit that exists on the remote (avoids the
-     * "couldn't find remote ref" failure when the user's branch hasn't
-     * been pushed yet) and then apply the local diff on top.
-     */
+    /** Sandbox checkout SHA. For --commit this is the selected commit's first parent. */
     mergeBaseSha?: string;
     /**
      * Optional GitHub personal access token. Only meaningful in trial mode
@@ -42,12 +37,6 @@ export interface CliReviewPipelineContext extends CodeReviewPipelineContext {
     correlationId: string;
     cliResponse?: CliReviewResponse;
     gitContext?: CliGitContext;
-    /**
-     * Raw unified diff sent by the CLI (the same string the user gets from
-     * `git diff <merge-base>..HEAD` plus uncommitted changes). The sandbox
-     * stage applies this on top of `gitContext.mergeBaseSha` so the agent
-     * runs against the user's exact local state — even when the branch
-     * hasn't been pushed yet.
-     */
+    /** Requested changes to apply on top of gitContext.mergeBaseSha. */
     cliRawDiff?: string;
 }

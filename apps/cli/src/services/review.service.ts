@@ -1,3 +1,4 @@
+import type { ReviewRange } from '../types/cli.js';
 import { api } from './api/index.js';
 import { authService } from './auth.service.js';
 import { gitService } from './git.service.js';
@@ -51,6 +52,7 @@ class ReviewService {
         options?: {
             files?: string[];
             staged?: boolean;
+            range?: ReviewRange;
             commit?: string;
             branch?: string;
             focus?: string;
@@ -83,7 +85,7 @@ class ReviewService {
         const isTeamKey = token.startsWith('kodus_');
 
         if (isTeamKey && teamConfig) {
-            const gitInfo = await gitService.getGitInfo();
+            const gitInfo = await gitService.getGitInfo(options?.range);
             const inferredPlatform = gitInfo.remote
                 ? gitService.inferPlatform(gitInfo.remote)
                 : undefined;
@@ -127,7 +129,7 @@ class ReviewService {
         }
 
         // Personal token: also send git context for repository-scoped rules
-        const gitInfo = await gitService.getGitInfo();
+        const gitInfo = await gitService.getGitInfo(options?.range);
         const inferredPlatform = gitInfo.remote
             ? gitService.inferPlatform(gitInfo.remote)
             : undefined;
@@ -214,14 +216,11 @@ class ReviewService {
 
     async trialAnalyze(
         diff: string,
-        options?: { githubPat?: string },
+        options?: { githubPat?: string; range?: ReviewRange },
     ): Promise<TrialReviewResult> {
         const fingerprint = await getTrialIdentifier();
 
-        // Pull git context so the sandbox can clone+apply (mergeBaseSha,
-        // remote, branch, commitSha). Failures are non-fatal — getGitInfo
-        // already swallows individual lookup errors.
-        const gitInfo = await gitService.getGitInfo();
+        const gitInfo = await gitService.getGitInfo(options?.range);
         const inferredPlatform = gitInfo.remote
             ? gitService.inferPlatform(gitInfo.remote)
             : undefined;

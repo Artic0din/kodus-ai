@@ -27,18 +27,17 @@ export interface GlobalOptions {
     context?: string;
 }
 
+export interface ReviewRange {
+    commitSha: string;
+    mergeBaseSha: string;
+}
+
 export interface GitInfo {
     userEmail?: string;
     remote?: string | null;
     branch?: string;
     commitSha?: string;
-    /**
-     * SHA of the merge-base between HEAD and the upstream default branch.
-     * Sent to the backend so the sandbox can checkout this exact commit
-     * (which is guaranteed to exist on the remote) and then apply the
-     * local diff on top — works even when the user's branch has not been
-     * pushed yet, or has uncommitted changes in the working tree.
-     */
+    /** Sandbox checkout SHA. For --commit this is the selected commit's first parent. */
     mergeBaseSha?: string;
 }
 

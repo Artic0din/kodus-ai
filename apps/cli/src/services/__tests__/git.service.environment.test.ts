@@ -47,6 +47,45 @@ describe('gitService with the ambient git environment', () => {
         process.env = { ...saved };
     });
 
+    it('replays only the requested fix on its unmerged parent, even after HEAD moves', async () => {
+        const dir = repo();
+        try {
+            git(dir, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+            git(dir, ['checkout', '-qb', 'feature']);
+            fs.writeFileSync(path.join(dir, 'a.txt'), 'feature\n');
+            fs.writeFileSync(path.join(dir, 'sibling.txt'), 'dependency\n');
+            git(dir, ['add', '.']);
+            git(dir, ['commit', '-qm', 'feature']);
+            const parent = git(dir, ['rev-parse', 'HEAD']).trim();
+            fs.writeFileSync(path.join(dir, 'a.txt'), 'fixed\n');
+            git(dir, ['commit', '-qam', 'fix']);
+            const fix = git(dir, ['rev-parse', 'HEAD']).trim();
+            git(dir, ['commit', '--allow-empty', '-qm', 'later']);
+
+            const service = await freshGitService(dir);
+            const upstream = git(dir, ['rev-parse', 'origin/main']).trim();
+            expect((await service.getGitInfo()).mergeBaseSha).toBe(upstream);
+            expect(parent).not.toBe(upstream);
+            const { diff, range } = await service.getRevisionDiff({
+                commit: 'HEAD~1',
+            });
+            const info = await service.getGitInfo(range);
+            expect(info.commitSha).toBe(fix);
+            expect(info.mergeBaseSha).toBe(parent);
+            expect(stagedFiles(diff)).toEqual(['a.txt']);
+            git(dir, ['checkout', '-q', info.mergeBaseSha!]);
+            execFileSync('git', ['apply', '--index'], {
+                cwd: dir,
+                input: diff,
+            });
+            expect(git(dir, ['write-tree'])).toBe(
+                git(dir, ['rev-parse', fix + '^{tree}']),
+            );
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
     it('reads the index a pre-commit hook points GIT_INDEX_FILE at', async () => {
         const dir = repo();
         fs.writeFileSync(path.join(dir, 'a.txt'), 'one\ntwo\n');

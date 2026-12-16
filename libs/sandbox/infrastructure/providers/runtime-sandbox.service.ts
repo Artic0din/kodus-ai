@@ -1,3 +1,4 @@
+import { applyCliDiff, CLI_APPLY_ARGS } from './cli-diff';
 import { randomUUID } from 'node:crypto';
 
 import { Injectable } from '@nestjs/common';
@@ -526,8 +527,15 @@ export class RuntimeSandboxService implements ISandboxProvider {
                   )
                 : undefined;
             await this.clone(sandbox, params, authHeader);
-            if (params.unifiedDiff && params.checkoutSha)
-                await this.applyLocalDiff(sandbox, params.unifiedDiff);
+            if (params.unifiedDiff && params.checkoutSha) {
+                await applyCliDiff(params.unifiedDiff, async (patch) => {
+                    const path = '.kody-cli.patch';
+                    await sandbox.writeBytes(path, Buffer.from(patch, 'utf8'));
+                    return sandbox.run(
+                        `cd ${REPO} && LC_ALL=C git ${CLI_APPLY_ARGS.join(' ')} ../${path}`,
+                    );
+                });
+            }
             const baseBranch = await this.fetchBaseBranch(
                 sandbox,
                 params,
@@ -753,31 +761,6 @@ export class RuntimeSandboxService implements ISandboxProvider {
                     500,
                 ),
             );
-        }
-    }
-
-    /** Same as the E2B provider: a failed apply leaves the merge-base, never fails the review. */
-    private async applyLocalDiff(
-        sandbox: RuntimeSandbox,
-        unifiedDiff: string,
-    ): Promise<void> {
-        const patch = '.kody-cli.patch';
-        try {
-            await sandbox.writeBytes(patch, Buffer.from(unifiedDiff, 'utf8'));
-            const r = await sandbox.run(
-                `cd ${REPO} && git config user.email kodus-cli@kodus.local && git config user.name 'Kodus CLI' && git apply --3way --whitespace=nowarn ../${patch}`,
-            );
-            if (r.exitCode !== 0)
-                await sandbox.run(
-                    `cd ${REPO} && git apply --whitespace=fix --reject ../${patch} || true`,
-                );
-        } catch (error) {
-            this.logger.warn({
-                message:
-                    'CLI diff not applied in the runtime sandbox; the agent reviews the merge-base',
-                context: RuntimeSandboxService.name,
-                error,
-            });
         }
     }
 

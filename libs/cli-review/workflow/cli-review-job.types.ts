@@ -6,12 +6,7 @@ export interface CliReviewJobGitContext {
     remote?: string;
     branch?: string;
     commitSha?: string;
-    /**
-     * Merge-base between HEAD and the upstream default branch on the user's
-     * machine. The sandbox checks out this commit (which is guaranteed to be
-     * on the remote) and applies the diff on top, so reviews work for
-     * branches that haven't been pushed yet and for uncommitted changes.
-     */
+    /** Sandbox checkout SHA. For --commit this is the selected commit's first parent. */
     mergeBaseSha?: string;
     /**
      * Optional GitHub PAT (trial mode only). Sits in the job payload only

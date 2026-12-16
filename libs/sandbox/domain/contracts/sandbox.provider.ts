@@ -13,18 +13,13 @@ export interface CreateSandboxParams {
     baseBranch?: string;
     /**
      * CLI-only: SHA to checkout instead of fetching `refs/heads/<branch>`.
-     * Set to the user's local merge-base when the branch hasn't been pushed
-     * yet. After the SHA is checked out, `unifiedDiff` (if any) is applied
-     * on top, recreating the user's local working state on the remote-known
-     * base. Falsy → fall back to legacy clone-by-branch.
+     * For single-commit reviews this is the commit's first parent.
      */
     checkoutSha?: string;
     /** Include the direct parents for graph jobs that compare the checked-out tree. */
     includeParentCommit?: boolean;
     /**
-     * CLI-only: unified diff to `git apply --3way` on top of `checkoutSha`
-     * after clone. Recreates branches that aren't pushed and uncommitted
-     * working-tree changes inside the sandbox.
+     * CLI-only: apply the entire diff on checkoutSha or discard the sandbox.
      */
     unifiedDiff?: string;
     /** Arbitrary key-value tags forwarded to the sandbox provider (e.g. E2B metadata for filtering/monitoring). */
