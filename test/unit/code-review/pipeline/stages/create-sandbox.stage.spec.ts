@@ -379,7 +379,7 @@ describe('CreateSandboxStage', () => {
             );
         });
 
-        it('isolates patched reviews and discards a rejected checkout', async () => {
+        function patchedCliContext() {
             const context = {
                 ...createBaseContext({
                     changedFiles: [{ filename: 'a.ts' } as any],
@@ -396,6 +396,25 @@ describe('CreateSandboxStage', () => {
                 url: context.gitContext.remote,
                 checkoutSha: context.gitContext.mergeBaseSha,
             });
+            return context;
+        }
+
+        it('reports a diff-only CLI review when the remote lacks the base commit', async () => {
+            const context = patchedCliContext();
+            mockLeaseManager.acquire.mockRejectedValueOnce(
+                new Error('fatal: remote error: upload-pack: not our ref'),
+            );
+
+            const result = await stage.execute(context);
+
+            expect(result.sandboxHandle).toBeUndefined();
+            expect(result.sandboxUnavailableDetail).toBe(
+                'Could not prepare the sandbox. Review continued from the supplied changes. Check that the remote has the base commit.',
+            );
+        });
+
+        it('isolates patched reviews and discards a rejected checkout', async () => {
+            const context = patchedCliContext();
             const error = new CliDiffError();
             mockLeaseManager.acquire.mockRejectedValueOnce(error);
             const result = await stage.execute(context);

@@ -1,5 +1,6 @@
 import { RateLimitError } from 'e2b';
 
+import { CliDiffError } from '../providers/cli-diff';
 import {
     isRepositorySpecificSandboxFailure,
     isSandboxCapacityFailure,
@@ -298,6 +299,10 @@ describe('SandboxCreateCircuitBreaker', () => {
 });
 
 describe('sandbox failure classification', () => {
+    it('treats a rejected CLI patch as repository-specific', () => {
+        expect(isRepositorySpecificSandboxFailure(new CliDiffError())).toBe(true);
+    });
+
     it.each([
         'fatal: Authentication failed for https://github.com/org/repo.git',
         "fatal: couldn't find remote ref refs/pull/12/head",
