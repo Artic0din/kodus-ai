@@ -1,3 +1,4 @@
+import { CliDiffError } from '@libs/sandbox/infrastructure/providers/cli-diff';
 import { Test, TestingModule } from '@nestjs/testing';
 import { CloneParamsResolverService } from '@libs/code-review/pipeline/services/clone-params-resolver.service';
 import { CreateSandboxStage } from '@/code-review/pipeline/stages/create-sandbox.stage';
@@ -375,6 +376,46 @@ describe('CreateSandboxStage', () => {
                     ),
                     metadata: expect.objectContaining({ prNumber: 42 }),
                 }),
+            );
+        });
+
+        it('isolates patched reviews and discards a rejected checkout', async () => {
+            const context = {
+                ...createBaseContext({
+                    changedFiles: [{ filename: 'a.ts' } as any],
+                }),
+                origin: 'cli' as const,
+                gitContext: {
+                    branch: 'feat',
+                    remote: 'https://github.com/org/repo.git',
+                    mergeBaseSha: 'a'.repeat(40),
+                },
+                cliRawDiff: 'single commit diff',
+            };
+            mockCloneParamsResolver.resolve.mockResolvedValue({
+                url: context.gitContext.remote,
+                checkoutSha: context.gitContext.mergeBaseSha,
+            });
+            const error = new CliDiffError();
+            mockLeaseManager.acquire.mockRejectedValueOnce(error);
+            const result = await stage.execute(context);
+            expect(result.sandboxHandle).toBeUndefined();
+            expect(result.sandboxUnavailableDetail).toBe(error.message);
+            expect(mockLeaseManager.acquire.mock.calls[0][3]).toMatchObject({
+                checkoutSha: context.gitContext.mergeBaseSha,
+                unifiedDiff: context.cliRawDiff,
+            });
+            const second = await stage.execute({
+                ...context,
+                correlationId: 'second',
+            });
+            await second.sandboxHandle!.cleanup();
+            expect(mockLeaseManager.release).toHaveBeenCalledWith(
+                'test-lease-id',
+                { idleMs: 0 },
+            );
+            expect(mockLeaseManager.acquire.mock.calls[0][0]).not.toBe(
+                mockLeaseManager.acquire.mock.calls[1][0],
             );
         });
 

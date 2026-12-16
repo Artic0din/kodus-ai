@@ -6,8 +6,7 @@ describe('resolveReviewDiff', () => {
         const git = {
             setVerbose: vi.fn(),
             getDiffForFiles: vi.fn().mockResolvedValue('file diff'),
-            getDiffForBranch: vi.fn(),
-            getDiffForCommit: vi.fn(),
+            getRevisionDiff: vi.fn(),
             getStagedDiff: vi.fn(),
             getWorkingTreeDiff: vi.fn(),
         };
@@ -36,8 +35,7 @@ describe('resolveReviewDiff', () => {
         const git = {
             setVerbose: vi.fn(),
             getDiffForFiles: vi.fn(),
-            getDiffForBranch: vi.fn(),
-            getDiffForCommit: vi.fn(),
+            getRevisionDiff: vi.fn(),
             getStagedDiff: vi.fn(),
             getWorkingTreeDiff: vi.fn().mockResolvedValue(''),
         };
@@ -62,22 +60,25 @@ describe('resolveReviewDiff', () => {
         const git = {
             setVerbose: vi.fn(),
             getDiffForFiles: vi.fn(),
-            getDiffForBranch: vi.fn().mockResolvedValue('branch diff'),
-            getDiffForCommit: vi.fn(),
+            getRevisionDiff: vi.fn().mockResolvedValue({
+                diff: 'branch diff',
+                range: { commitSha: 'tip', mergeBaseSha: 'base' },
+            }),
             getStagedDiff: vi.fn(),
             getWorkingTreeDiff: vi.fn(),
         };
 
         const result = await resolveReviewDiff({
             files: [],
-            options: { branch: 'main' },
+            options: { branch: 'main', commit: 'HEAD' },
             verbose: false,
             git,
         });
 
-        expect(git.getDiffForBranch).toHaveBeenCalledWith('main');
+        expect(git.getRevisionDiff).toHaveBeenCalledWith({ branch: 'main' });
         expect(result).toEqual({
             diff: 'branch diff',
+            range: { commitSha: 'tip', mergeBaseSha: 'base' },
             verboseMessages: [],
         });
     });

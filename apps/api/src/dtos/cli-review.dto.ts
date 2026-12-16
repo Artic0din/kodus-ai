@@ -173,14 +173,14 @@ export class CliReviewRequestDto {
     @IsString()
     @MaxLength(40, { message: 'Commit SHA too long' })
     @ApiPropertyOptional({ example: 'a1b2c3d4e5f6g7h8i9j0' })
-    commitSha?: string; // git rev-parse HEAD
+    commitSha?: string; // selected commit or HEAD
 
     @IsOptional()
     @IsString()
     @MaxLength(40, { message: 'Merge-base SHA too long' })
     @ApiPropertyOptional({
         description:
-            'Merge-base between HEAD and the upstream default branch (git merge-base HEAD origin/main). The sandbox checks out this commit (guaranteed to be on the remote) and applies the diff on top, so reviews work for branches not yet pushed and uncommitted changes.',
+            "Sandbox checkout SHA. For --commit this is the selected commit's first parent. For --branch this is the merge base with the requested branch.",
         example: 'a1b2c3d4e5f6g7h8i9j0',
     })
     mergeBaseSha?: string;

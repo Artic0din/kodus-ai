@@ -3,6 +3,20 @@ import { CliInputConverter } from '@libs/cli-review/infrastructure/converters/cl
 import { FormatCliOutputStage } from './format-cli-output.stage';
 
 describe('FormatCliOutputStage', () => {
+    it('surfaces a rejected patch as a notice without adding a finding', async () => {
+        const stage = new FormatCliOutputStage(new CliInputConverter());
+        const notice = 'Could not apply the CLI diff cleanly.';
+        const out = await stage.execute({
+            correlationId: 'c-1',
+            startTime: Date.now(),
+            changedFiles: [{ filename: 'a.ts' }],
+            validSuggestions: [],
+            sandboxUnavailableDetail: notice,
+        } as never);
+        expect(out.cliResponse.notices).toEqual([notice]);
+        expect(out.cliResponse.issues).toEqual([]);
+    });
+
     // QA M18 on #2420: a Kody Rule finding that cites no line is routed to
     // the PR-level list, which the CLI never read, so it vanished from
     // `issues[]`.

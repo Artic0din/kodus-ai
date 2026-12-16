@@ -1696,6 +1696,7 @@ describe('E2B review user lockdown', () => {
     const createWith = async (
         sbx: ReturnType<typeof fakeSandbox>,
         includeParentCommit = false,
+        withDiff = false,
     ) => {
         (Sandbox as any).create = jest.fn().mockResolvedValue(sbx);
         const config = {
@@ -1713,9 +1714,18 @@ describe('E2B review user lockdown', () => {
             branch: 'feature',
             prNumber: 1,
             includeParentCommit,
+            ...(withDiff && { checkoutSha: 'a'.repeat(40), unifiedDiff: 'diff' }),
             platform: PlatformType.GITHUB,
         });
     };
+
+    it('preserves patch upload failures for sandbox retries', async () => {
+        const sbx = fakeSandbox(`${PRIVILEGES_DROPPED_MARKER}\n`);
+        const failure = new Error('provider rate limit');
+        sbx.files.write.mockRejectedValueOnce(failure);
+        await expect(createWith(sbx, false, true)).rejects.toBe(failure);
+        expect(sbx.kill).toHaveBeenCalled();
+    });
 
     it('fetches the parent only when the graph checkout requests it', async () => {
         for (const includeParent of [false, true]) {

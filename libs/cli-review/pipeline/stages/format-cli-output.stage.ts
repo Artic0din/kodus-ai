@@ -54,6 +54,10 @@ export class FormatCliOutputStage extends BasePipelineStage<CliReviewPipelineCon
             context.startTime,
         );
 
+        if (context.sandboxUnavailableDetail) {
+            cliResponse.notices = [context.sandboxUnavailableDetail];
+        }
+
         this.logger.log({
             message: 'CLI response formatted successfully',
             context: this.stageName,
