@@ -18,6 +18,10 @@ import {
 } from '@libs/agents/business-validation/preview-seal';
 import { formatPullRequestDiff } from '@libs/agents/business-validation/pull-request-diff';
 import { renderCliText } from '@libs/agents/business-validation/render';
+import {
+    VALIDATION_PROCESSING_ERROR,
+    type ValidationProcessingError,
+} from '@libs/agents/business-validation/judge/validation.types';
 import { repositoryForLookup } from '@libs/agents/business-validation/task-resolver';
 import {
     buildRun,
@@ -76,6 +80,11 @@ export interface TriggerBusinessValidationResult {
     result: string;
     /** The same verdict, structured (`--format json`, `--agent`). */
     verdict: CliBusinessVerdict;
+    /**
+     * Set when the model response could not be read. The check did not
+     * complete; clients exit with a failure instead of a verdict.
+     */
+    error?: ValidationProcessingError;
 }
 
 /** The verdict a coding agent acts on before it opens the PR (UC-41). */
@@ -246,6 +255,7 @@ export class TriggerBusinessValidationUseCase implements IUseCase {
             validation.outcome,
             toRunTasks(validation),
         );
+        const error = processingErrorFor(validation.outcome);
 
         if (executionContext.mode === 'pull_request') {
             return {
@@ -259,6 +269,7 @@ export class TriggerBusinessValidationUseCase implements IUseCase {
                 taskReference,
                 result,
                 verdict,
+                ...(error ? { error } : {}),
             };
         }
 
@@ -271,6 +282,7 @@ export class TriggerBusinessValidationUseCase implements IUseCase {
             taskReference,
             result,
             verdict,
+            ...(error ? { error } : {}),
         };
     }
 
@@ -996,6 +1008,31 @@ export class TriggerBusinessValidationUseCase implements IUseCase {
 
         return owner;
     }
+}
+
+function processingErrorFor(
+    outcome: BusinessValidationOutcome,
+): ValidationProcessingError | undefined {
+    if (outcome.kind === 'skipped' && outcome.reason === 'judge_failed') {
+        return {
+            code: VALIDATION_PROCESSING_ERROR.code,
+            message: VALIDATION_PROCESSING_ERROR.message,
+        };
+    }
+
+    // A task whose answer could not be used (no timeout) is a processing
+    // failure even when another task was judged or too thin (#2747 path).
+    const unusable =
+        (outcome.kind === 'validated' || outcome.kind === 'task_too_thin') &&
+        (outcome.notJudged ?? []).some((item) => !item.timeout);
+    if (unusable) {
+        return {
+            code: VALIDATION_PROCESSING_ERROR.code,
+            message: VALIDATION_PROCESSING_ERROR.message,
+        };
+    }
+
+    return undefined;
 }
 
 function toCliVerdict(

@@ -7,6 +7,7 @@ import type {
 } from './business-validation.types';
 
 export type { JudgeTimeout };
+import { VALIDATION_PROCESSING_ERROR_SUMMARY } from './judge/validation.types';
 import { judgeTimeoutText, notJudgedText, unreadNote } from './render';
 import { referenceLabel } from './task-references';
 
@@ -197,7 +198,7 @@ ${judgeTimeoutText(timeout, "this PR wasn't checked against its task")}`;
 }
 
 export function judgeFailedMessage(): string {
-    return '❌ **Error processing validation**\n\nAn error occurred while processing the system response. Please try again.';
+    return VALIDATION_PROCESSING_ERROR_SUMMARY;
 }
 
 function listReferences(references: TaskReference[]): string {

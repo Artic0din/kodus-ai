@@ -151,6 +151,20 @@ export class CliReviewRateLimitErrorDto {
     limit: number;
 }
 
+export class CliBusinessValidationProcessingErrorDto {
+    @ApiProperty({
+        enum: ['processing_error'],
+        example: 'processing_error',
+    })
+    code: 'processing_error';
+
+    @ApiProperty({
+        example:
+            'An error occurred while processing the system response. Please try again.',
+    })
+    message: string;
+}
+
 export class CliBusinessValidationResponseDto {
     @ApiProperty({ type: Boolean, example: true })
     accepted: boolean;
@@ -191,6 +205,13 @@ export class CliBusinessValidationResponseDto {
             'AB#8 · Compact density toggle (Azure DevOps)\n  MET            AC-1 Persists per user src/settings/density.ts:14\n  MISSING        AC-2 Defaults to comfortable density.ts:6\n\nstatus: issues_found (--format json for the full verdict)',
     })
     result: string;
+
+    @ApiPropertyOptional({
+        type: CliBusinessValidationProcessingErrorDto,
+        description:
+            'Set when the model response could not be read. The check failed; clients must not treat it as complete.',
+    })
+    error?: CliBusinessValidationProcessingErrorDto;
 
     @ApiProperty({
         description:

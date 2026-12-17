@@ -1,5 +1,10 @@
 import { BadRequestException } from '@nestjs/common';
 
+import {
+    VALIDATION_PROCESSING_ERROR,
+    VALIDATION_PROCESSING_ERROR_SUMMARY,
+} from '@libs/agents/business-validation/judge/validation.types';
+
 import { TriggerBusinessValidationUseCase } from './trigger-business-validation.use-case';
 
 /**
@@ -741,6 +746,7 @@ describe('TriggerBusinessValidationUseCase (deterministic logic)', () => {
             expect(result.result).toContain('MISSING');
             expect(result.result).toContain('src/settings/density.ts:6');
             expect(result.result).toContain('status: issues_found');
+            expect(result.error).toBeUndefined();
             expect(result.verdict).toMatchObject({
                 status: 'issues_found',
                 passed: false,
@@ -761,6 +767,89 @@ describe('TriggerBusinessValidationUseCase (deterministic logic)', () => {
                 }),
             );
             expect(publisher.publish).not.toHaveBeenCalled();
+        });
+
+        it('returns a processing error when the model response could not be read', async () => {
+            const result = await runCli({
+                kind: 'skipped',
+                reason: 'judge_failed',
+                message: VALIDATION_PROCESSING_ERROR_SUMMARY,
+            });
+
+            expect(result.error).toEqual({
+                code: 'processing_error',
+                message: VALIDATION_PROCESSING_ERROR.message,
+            });
+            expect(result.verdict).toMatchObject({
+                status: 'skipped',
+                passed: false,
+                reason: 'judge_failed',
+            });
+        });
+
+        it('returns a processing error when another task was judged but one answer could not be used', async () => {
+            const result = await runCli(
+                metOutcome({
+                    notJudged: [{ task: { tracker: 'Linear', id: 'KOD-2' } }],
+                }),
+            );
+
+            expect(result.error).toEqual({
+                code: 'processing_error',
+                message: VALIDATION_PROCESSING_ERROR.message,
+            });
+            expect(result.verdict).toMatchObject({
+                status: 'incomplete',
+                passed: false,
+                notJudged: [{ tracker: 'Linear', id: 'KOD-2' }],
+            });
+        });
+
+        it('returns a processing error when a too-thin outcome has an unusable task', async () => {
+            const result = await runCli({
+                kind: 'task_too_thin',
+                tasks: [{ tracker: 'Linear', id: 'KOD-1' }],
+                message: 'too thin',
+                notJudged: [{ task: { tracker: 'Linear', id: 'KOD-2' } }],
+            });
+
+            expect(result.error).toEqual({
+                code: 'processing_error',
+                message: VALIDATION_PROCESSING_ERROR.message,
+            });
+            expect(result.verdict).toMatchObject({
+                status: 'task_too_thin',
+                passed: false,
+            });
+        });
+
+        it('does not attach a processing error when the unchecked task only timed out', async () => {
+            const result = await runCli(
+                metOutcome({
+                    notJudged: [
+                        {
+                            task: { tracker: 'Linear', id: 'KOD-2' },
+                            timeout: { model: 'gpt-5.5', seconds: 300 },
+                        },
+                    ],
+                }),
+            );
+
+            expect(result.error).toBeUndefined();
+            expect(result.verdict).toMatchObject({
+                status: 'incomplete',
+                passed: false,
+            });
+        });
+
+        it('does not attach a processing error to a compliant verdict', async () => {
+            const result = await runCli(metOutcome({}));
+
+            expect(result.error).toBeUndefined();
+            expect(result.verdict).toMatchObject({
+                status: 'compliant',
+                passed: true,
+            });
         });
     });
 });
