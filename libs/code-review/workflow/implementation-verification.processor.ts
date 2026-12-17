@@ -42,6 +42,7 @@ import { countByReason } from '@libs/platformData/domain/pullRequests/implementa
 import { PR_EXECUTION_UPDATED_EVENT } from '@libs/automation/infrastructure/adapters/services/automationExecution.service';
 import { raceWithAbortSignal } from '@libs/core/workflow/infrastructure/abort-signal-race';
 import { reviewedBaseOf } from '@libs/code-review/utils/reviewed-commit';
+import { relatedTestFiles } from '@libs/code-review/infrastructure/adapters/services/implementation-test-files';
 import { suggestionLocations } from '@libs/code-review/infrastructure/agents/engine/suggestion-locations';
 import { FileChange } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 
@@ -256,7 +257,15 @@ export class ImplementationVerificationProcessor implements IJobProcessorService
                         ...new Set(
                             suggestionsToCheck.flatMap((s) =>
                                 s.relevantFile
-                                    ? suggestionLocations(s).map((l) => l.file)
+                                    ? [
+                                          ...suggestionLocations(s).map(
+                                              (l) => l.file,
+                                          ),
+                                          ...relatedTestFiles(
+                                              s,
+                                              changedFiles,
+                                          ).map((f) => f.filename),
+                                      ]
                                     : [],
                             ),
                         ),

@@ -202,6 +202,25 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
         ).not.toHaveBeenCalled();
     });
 
+    it('keeps ordinary findings separate and requires a test verdict', async () => {
+        answerAll(ImplementationStatus.NOT_IMPLEMENTED);
+        const result = await check(
+            [
+                sent('test', 'web.py', { customAgent: { name: 'Test Quality' } }),
+                sent('bug', 'web.py'),
+            ],
+            [
+                { filename: 'web.py', patch: '+change()' },
+                { filename: 'test_web.py', patch: '+unrelated()' },
+            ],
+        );
+        const calls = aiAnalysisService.checkSuggestionImplementation.mock.calls;
+        expect(calls).toHaveLength(2);
+        expect(calls.find(([r]) => r.suggestions[0].id === 'bug')[0].file.patch).toBe('+change()');
+        expect(result.persisted).toEqual([]);
+        expect(result.decided).toBe(2);
+    });
+
     it('skips with NO_RELEVANT_CHANGES when no suggested file changed', async () => {
         const result = await check(
             [sent('s-1', 'app/a.rb')],

@@ -83,8 +83,9 @@ export type ImplementationUnmeasuredReason =
  * past the provider's compare cap, a patch the provider left out) is read at
  * the reviewed commit and at the head; a patch too big for the model keeps
  * only the hunks near the suggestion (#2964).
+ * 3: test requests can also use matching test patches from the same push.
  */
-export const IMPLEMENTATION_CHECK_VERSION = 2;
+export const IMPLEMENTATION_CHECK_VERSION = 3;
 
 /** The last implementation check that looked at a suggestion. */
 export interface ImplementationCheckRecord {
