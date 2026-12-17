@@ -79,6 +79,55 @@ describe('evals/experiment.js decide', () => {
     it('says nothing changed when the step version is the same on both sides', () => {
         expect(decide({ regression: phase('no regression', [primary('tie')]) }, { base: { step: 'x' }, candidate: { step: 'x' } }).decision).toBe('no change in this step');
     });
+
+    it('never calls empty/untraced load traces "no change", even when both sides match', () => {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { UNTRACED_STEP } = require('./experiment');
+        const empty = { cases: 0, verdict: 'not measured', worse: [], better: [], missingRuns: undefined };
+        const bothEmpty = phase('not measured', [{ id: 'p', role: 'primary', comparison: empty, sides: { base: usage(0), candidate: usage(0) } }]);
+        // (a) neither side measured: both untraced (missing key / empty trace)
+        expect(decide({ regression: bothEmpty }, { base: { step: UNTRACED_STEP }, candidate: { step: UNTRACED_STEP } })).toMatchObject({
+            decision: 'not measured',
+            reason: expect.stringContaining('no production files were loaded'),
+        });
+        // Same bug shape as equal SHA-1-of-empty hashes before the sentinel
+        expect(decide({ regression: bothEmpty }, { base: { step: 'da39a3ee5e6b' }, candidate: { step: 'da39a3ee5e6b' } })).toMatchObject({
+            decision: 'not measured',
+            reason: expect.stringContaining('no production files were loaded'),
+        });
+        // Equal empty hashes alone must not become "no change" even if a phase looked green
+        expect(decide({ regression: phase('no regression', [primary('tie')]) }, { base: { step: 'da39a3ee5e6b' }, candidate: { step: 'da39a3ee5e6b' } })).toMatchObject({
+            decision: 'not measured',
+            reason: expect.stringContaining('no production files were loaded'),
+        });
+        // (b) only one side untraced / zero cases
+        const oneSide = phase('not measured', [{
+            id: 'p',
+            role: 'primary',
+            comparison: { ...empty, missingRuns: { base: 0, candidate: 2 } },
+            sides: { base: usage(0), candidate: usage(0) },
+        }]);
+        expect(decide({ regression: oneSide }, { base: { step: 'abc123' }, candidate: { step: UNTRACED_STEP } })).toMatchObject({
+            decision: 'not measured',
+            reason: expect.stringMatching(/no production files were loaded on candidate|missing runs/),
+        });
+        expect(decide({ regression: oneSide }, { base: { step: 'abc123' }, candidate: { step: 'def456' } })).toMatchObject({
+            decision: 'not measured',
+            reason: expect.stringContaining('missing runs'),
+        });
+    });
+
+    it('keeps a real identical non-empty measurement as no-change when the step hash matches', () => {
+        // (c) legitimate control: both sides measured the same cases, step unchanged
+        const measured = phase('no regression', [primary('tie')]);
+        expect(decide({ regression: measured }, { base: { step: 'realstep01' }, candidate: { step: 'realstep01' } }).decision).toBe('no change in this step');
+    });
+
+    it('still ships or rejects when measured cases differ and the step changed', () => {
+        // (d) real differing cases
+        expect(decide({ regression: phase('no regression', [primary('tie')]), decision: phase('better', [primary('better')]) }, changed).decision).toBe('ships');
+        expect(decide({ regression: phase('regression', [primary('worse')]), decision: phase('better', [primary('better')]) }, changed).decision).toBe('does not ship');
+    });
 });
 
 describe('evals/dedup-groups scoring', () => {
@@ -308,6 +357,26 @@ describe('evals/experiment.js comparisonOf', () => {
         const better = { cases: [{ id: 'a', checks: 'a', hits: 2, total: 2 }] };
         expect(comparisonOf([ok, ok], [better, better]).verdict).not.toBe('not measured');
         expect(comparisonOf([ok, ok], [better, null])).toMatchObject({ verdict: 'not measured', missingRuns: { base: 0, candidate: 1 } });
+    });
+
+    it('is not measured when both sides ran but paired zero cases (empty / all unmeasured)', () => {
+        const empty = { cases: [] };
+        const allUnmeasured = { cases: [{ id: 'a', checks: 'a', hits: 0, total: 0, unmeasured: true }] };
+        expect(comparisonOf([empty, empty], [empty, empty])).toMatchObject({ cases: 0, verdict: 'not measured' });
+        expect(comparisonOf([allUnmeasured], [allUnmeasured])).toMatchObject({ cases: 0, verdict: 'not measured' });
+        expect(comparisonOf([empty], [{ cases: [{ id: 'a', checks: 'a', hits: 1, total: 1 }] }])).toMatchObject({ cases: 0, verdict: 'not measured' });
+    });
+});
+
+describe('evals/experiment.js versionOf empty traces', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { versionOf, UNTRACED_STEP } = require('./experiment');
+
+    it('marks a side with no production files as untraced, not the SHA-1 of empty input', () => {
+        const empty = versionOf('HEAD', new Set());
+        expect(empty.step).toBe(UNTRACED_STEP);
+        expect(empty.step).not.toBe('da39a3ee5e6b');
+        expect(empty.prodBlobs.size).toBe(0);
     });
 });
 

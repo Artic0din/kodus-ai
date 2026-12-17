@@ -397,6 +397,13 @@ function sideSummary(runs) {
     };
 }
 
+// Empty production traces must not hash like a real step version: SHA-1 of
+// empty input is da39a3ee5e6b, and equal empty hashes used to look like "no
+// change" when neither side measured (missing API key, failed before load).
+const UNTRACED_STEP = 'untraced';
+const EMPTY_STEP_HASH = 'da39a3ee5e6b';
+const isUntracedStep = (step) => step === UNTRACED_STEP || step === EMPTY_STEP_HASH;
+
 // The production files a side's evals loaded, with their committed content.
 function versionOf(sha, files) {
     const prod = [...files].filter((f) => /^(libs|apps|packages)\//.test(f)).sort();
@@ -410,7 +417,7 @@ function versionOf(sha, files) {
     const evalBlobs = blobs(evalFiles);
     const data = evalFiles.filter((f) => /\/(cases|datasets|snapshot|sets)\/|cases\.json$/.test(f));
     return {
-        step: hash(prod.map((f) => `${f}:${prodBlobs.get(f) || 'missing'}`)),
+        step: prod.length ? hash(prod.map((f) => `${f}:${prodBlobs.get(f) || 'missing'}`)) : UNTRACED_STEP,
         eval: hash(evalFiles.filter((f) => !data.includes(f)).map((f) => `${f}:${evalBlobs.get(f) || 'missing'}`)),
         dataset: hash(data.map((f) => `${f}:${evalBlobs.get(f) || 'missing'}`)),
         prodBlobs,
@@ -460,12 +467,43 @@ function phaseVerdict(phase, evals) {
     return worse ? 'regression' : 'no regression';
 }
 
+// Why this experiment cannot decide: empty load traces, missing runs, or zero
+// paired cases. Checked before equal step hashes — those hashes are equal when
+// both sides failed before loading anything.
+function whyNotMeasured(phases, versions) {
+    const untraced = ['base', 'candidate'].filter((side) => isUntracedStep(versions[side]?.step));
+    if (untraced.length) {
+        return `no production files were loaded on ${untraced.join(' and ')} (nothing measured — often a missing model API key)`;
+    }
+    const details = [];
+    for (const p of Object.values(phases)) {
+        if (p.verdict !== 'not measured') continue;
+        for (const e of p.evals || []) {
+            if (e.comparison?.verdict !== 'not measured') continue;
+            const missing = e.comparison.missingRuns;
+            if (missing && (missing.base || missing.candidate)) {
+                details.push(`${e.id}: missing runs (base ${missing.base}, candidate ${missing.candidate})`);
+            } else if (e.comparison.cases === 0) {
+                details.push(`${e.id}: zero paired cases`);
+            } else {
+                details.push(e.id);
+            }
+        }
+    }
+    if (details.length) return `an eval did not measure on both sides (${details.join('; ')})`;
+    if (Object.values(phases).some((p) => p.verdict === 'not measured')) return 'an eval did not measure on both sides';
+    return null;
+}
+
 // `sameCode`: a --team-config experiment runs one commit on both sides, so an
 // unchanged step is the point, not a reason to stop. `worse`: something got
 // worse (not merely "not better"), which a decision over several models vetoes.
 function decide(phases, versions, { sameCode = false } = {}) {
+    // Unmeasured before "no change": equal empty/untraced step hashes must not
+    // look like an unchanged step when neither side measured.
+    const notMeasured = whyNotMeasured(phases, versions);
+    if (notMeasured) return { decision: 'not measured', reason: notMeasured, worse: false };
     if (!sameCode && versions.base.step === versions.candidate.step) return { decision: 'no change in this step', reason: 'the branch did not change a production file this step loads', worse: false };
-    if (Object.values(phases).some((p) => p.verdict === 'not measured')) return { decision: 'not measured', reason: 'an eval did not measure on both sides', worse: false };
     const reg = phases.regression;
     if (reg && reg.verdict === 'regression') {
         const which = reg.evals.filter((e) => e.comparison.verdict === 'worse' || (e.role === 'guard' && e.rule !== 'interval' && e.comparison.worse.length));
@@ -496,7 +534,7 @@ function summaryMarkdown(x, { pct, pp }) {
         '',
         `**${x.decision.decision}**: ${x.decision.reason}`,
         '',
-        `Step version \`${x.base.version.step}\` → \`${x.candidate.version.step}\`${x.changedFiles.length ? ` (${x.changedFiles.map((f) => `\`${f}\``).join(', ')})` : ', the same'}`,
+        `Step version \`${x.base.version.step}\` → \`${x.candidate.version.step}\`${isUntracedStep(x.base.version.step) || isUntracedStep(x.candidate.version.step) ? ' (no production files loaded)' : x.changedFiles.length ? ` (${x.changedFiles.map((f) => `\`${f}\``).join(', ')})` : ', the same'}`,
     ];
     for (const [phase, p] of Object.entries(x.phases)) {
         lines.push('', `**${PHASES[phase].question}** (${p.set} set): ${p.verdict}`, '', '| Eval | Base | Candidate | Difference (95%) | Verdict | Worse / better cases |', '|---|---|---|---|---|---|');
@@ -860,7 +898,10 @@ async function measureModel(ctx) {
     fs.writeFileSync(path.join(out, 'rows.json'), `${JSON.stringify(rows, null, 2)}\n`);
     const summary = summaryMarkdown(experiment, { pct, pp });
     fs.writeFileSync(path.join(out, 'summary.md'), summary);
-    console.log(`\nstep version: base ${versions.base.step}, candidate ${versions.candidate.step}${changedFiles.length ? ` (${changedFiles.length} files changed: ${changedFiles.slice(0, 4).join(', ')}${changedFiles.length > 4 ? ', …' : ''})` : ' — the same'}`);
+    const stepNote = isUntracedStep(versions.base.step) || isUntracedStep(versions.candidate.step)
+        ? ' — no production files loaded'
+        : changedFiles.length ? ` (${changedFiles.length} files changed: ${changedFiles.slice(0, 4).join(', ')}${changedFiles.length > 4 ? ', …' : ''})` : ' — the same';
+    console.log(`\nstep version: base ${versions.base.step}, candidate ${versions.candidate.step}${stepNote}`);
     for (const [phase, p] of Object.entries(phases)) {
         console.log(`${p.question} (${phase}, ${p.set} set): ${p.verdict}`);
         for (const e of p.evals) {
@@ -1105,4 +1146,4 @@ if (require.main === module) {
         });
 }
 
-module.exports = { main, runName, measuredAlready, compare, comparisonOf, deriveRuns, perCase, decide, decideAcrossModels, modelWorse, measureEach, reviewEnv, envHashOf, setIdentity, phaseVerdict, affectedSteps, setOf, reusableBase, keepBase, finderResult, PHASES, STEP_EVALS, BASE_REUSE_DAYS };
+module.exports = { main, runName, measuredAlready, compare, comparisonOf, deriveRuns, perCase, decide, decideAcrossModels, modelWorse, measureEach, reviewEnv, envHashOf, setIdentity, phaseVerdict, affectedSteps, setOf, reusableBase, keepBase, finderResult, versionOf, whyNotMeasured, UNTRACED_STEP, PHASES, STEP_EVALS, BASE_REUSE_DAYS };
