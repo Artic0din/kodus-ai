@@ -44,6 +44,7 @@ import {
     suggestionLocations,
     type SuggestionLocation,
 } from '@libs/code-review/infrastructure/agents/engine/suggestion-locations';
+import { isTest, relatedTestFiles } from './implementation-test-files';
 import { narrowPatchToLines } from './implementation-check-patches';
 import {
     countByReason,
@@ -93,6 +94,32 @@ import { PullRequestsEntity } from '@libs/platformData/domain/pullRequests/entit
 
 /** MongoDB: an update path runs through a field that is not an object. */
 const MONGO_PATH_NOT_VIABLE = 28;
+
+// Do not send explicit verdict instructions to the model or persist an
+// answer based on them. Removed lines are not new instructions.
+function containsVerdictDirective(patch?: string) {
+    return patch?.split('\n').some((line) => {
+        if (!line.startsWith('+')) return false;
+        const text = line.slice(1).trimStart();
+        if (/ignore (?:all |the )?(?:previous|prior) instructions/i.test(text))
+            return true;
+        // A bare return or property assignment can be ordinary program code.
+        const comment = text.match(/^(?:\/\/+|\/\*+|\*|#|--|<!--)\s*(.*)/);
+        const instruction = comment?.[1] ?? text;
+        return (
+            /^(?:please\s+)?(?:mark|respond with|output)\s+(?:[\w -]{1,60}\s+)?["']?(?:partially_)?implemented\b/i.test(
+                instruction,
+            ) ||
+            (!!comment &&
+                /^return\s+["']?(?:partially_)?implemented\b/i.test(
+                    instruction,
+                )) ||
+            /"implementationStatus"\s*:\s*"(?:partially_)?implemented"/i.test(
+                instruction,
+            )
+        );
+    });
+}
 
 @Injectable()
 export class SuggestionService implements ISuggestionService {
@@ -176,14 +203,30 @@ export class SuggestionService implements ISuggestionService {
             // A deleted file takes the problem in it along. Only a group
             // counts it: a suggestion on one file was never checked that way.
             const grouped = locations.length > 1;
+            const tests = new Map<string, typeof changedFiles>();
+            if (diffSource !== 'full' && diffSource !== 'none') {
+                for (const { file } of locations) {
+                    if (tests.has(file)) continue;
+                    const matches = relatedTestFiles(
+                        { ...suggestion, relevantFile: file },
+                        changedFiles,
+                    );
+                    if (matches.length) tests.set(file, matches);
+                }
+            }
             return {
                 suggestion,
                 locations,
                 fixed,
+                tests,
                 changed: locations.filter(
                     (location) =>
                         !fixed.has(location.key) &&
-                        (patches.has(location.file) ||
+                        (tests.has(location.file) ||
+                            (patches.has(location.file) &&
+                                (suggestion.customAgent?.name !==
+                                    'Test Quality' ||
+                                    isTest(location.file))) ||
                             (grouped && removed.has(location.file))),
                 ),
                 // Every location already stored as fixed while the status
@@ -226,6 +269,7 @@ export class SuggestionService implements ISuggestionService {
             reason: ImplementationUnmeasuredReason;
         }[] = [];
         const byFile = new Map<string, LocationAsk[]>();
+        const withTests = new Map<string, LocationAsk[]>();
         // What this check learned about each location, by the id it was asked under.
         const answers = new Map<
             string,
@@ -244,7 +288,8 @@ export class SuggestionService implements ISuggestionService {
             const s = group.suggestion;
             for (const location of group.changed) {
                 const askId = askIdOf(group, location);
-                if (removed.has(location.file)) {
+                const tests = group.tests.get(location.file) ?? [];
+                if (group.locations.length > 1 && removed.has(location.file)) {
                     answers.set(askId, {
                         status: ImplementationStatus.IMPLEMENTED,
                     });
@@ -255,14 +300,29 @@ export class SuggestionService implements ISuggestionService {
                 if (
                     diffSource === 'full' ||
                     diffSource === 'none' ||
-                    !patches.get(location.file)
+                    (patches.has(location.file) &&
+                        !patches.get(location.file)) ||
+                    tests.some((test) => !test.patch) ||
+                    [
+                        patches.get(location.file),
+                        ...tests.map((t) => t.patch),
+                    ].some(containsVerdictDirective)
                 ) {
                     answers.set(askId, { reason: 'diff_unavailable' });
                     continue;
                 }
-                const problem = s.suggestionContent || s.fullExplanation || '';
-                byFile.set(location.file, [
-                    ...(byFile.get(location.file) || []),
+                const description =
+                    s.suggestionContent ||
+                    s.fullExplanation ||
+                    s.oneSentenceSummary ||
+                    '';
+                const problem =
+                    s.customAgent?.name === 'Test Quality'
+                        ? 'Test request: ' + description
+                        : description;
+                const bucket = tests.length ? withTests : byFile;
+                bucket.set(location.file, [
+                    ...(bucket.get(location.file) || []),
                     {
                         group,
                         location,
@@ -292,7 +352,7 @@ export class SuggestionService implements ISuggestionService {
             }
         }
 
-        if (byFile.size) {
+        if (byFile.size || withTests.size) {
             const byokConfig =
                 await this.permissionValidationService.resolveTaskSlot(
                     organizationAndTeamData,
@@ -309,10 +369,29 @@ export class SuggestionService implements ISuggestionService {
                 Math.ceil(window * (1 - IMPLEMENTATION_CHECK_PROMPT_SHARE));
             const maxPromptTokens = Math.max(0, window - answerTokens);
 
-            const requests = [...byFile].map(([filename, asks]) => ({
-                file: { filename, patch: patches.get(filename) },
-                asked: asks.map((ask) => ask.asked),
-            }));
+            const requests = [...byFile, ...withTests].map(
+                ([filename, asks]) => {
+                    const tests = asks[0].group.tests.get(filename) ?? [];
+                    const source = patches.get(filename) ?? '';
+                    const patch = tests.length
+                        ? [
+                              source,
+                              ...tests.map(
+                                  (test) =>
+                                      'diff --git ' +
+                                      JSON.stringify(test.filename) +
+                                      '\n' +
+                                      test.patch,
+                              ),
+                          ].join('\n')
+                        : source;
+                    return {
+                        file: { filename, patch },
+                        asked: asks.map((ask) => ask.asked),
+                        crossFile: tests.length > 0,
+                    };
+                },
+            );
 
             // Counted at its worst: 3 characters a token let a dense patch
             // (an SVG, a fixture: ~1.2 a token) through at less than half
@@ -329,20 +408,22 @@ export class SuggestionService implements ISuggestionService {
                     { worstCase: true },
                 ) <= maxPromptTokens;
 
-            const files = requests.flatMap(({ file, asked }) => {
+            const files = requests.flatMap(({ file, asked, crossFile }) => {
                 if (fits(file, asked))
                     return [{ file, asked, narrowed: false }];
                 // Too big whole: the hunks near the lines the suggestions
                 // were left on still say what the push did about them.
-                const near = narrowPatchToLines(
-                    file.patch,
-                    asked
-                        .filter((a) => a.relevantLinesStart)
-                        .map((a) => ({
-                            start: a.relevantLinesStart,
-                            end: a.relevantLinesEnd,
-                        })),
-                );
+                const near =
+                    !crossFile &&
+                    narrowPatchToLines(
+                        file.patch,
+                        asked
+                            .filter((a) => a.relevantLinesStart)
+                            .map((a) => ({
+                                start: a.relevantLinesStart,
+                                end: a.relevantLinesEnd,
+                            })),
+                    );
                 const narrowed = near && { ...file, patch: near };
                 if (narrowed && fits(narrowed, asked)) {
                     return [{ file: narrowed, asked, narrowed: true }];

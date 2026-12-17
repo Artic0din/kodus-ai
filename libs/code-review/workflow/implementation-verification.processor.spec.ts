@@ -334,6 +334,43 @@ describe('ImplementationVerificationProcessor', () => {
                 },
             );
 
+        it('reads the matching spec at both commits instead of using the whole PR', async () => {
+            savedSuggestions({
+                ...sentSuggestion('s-1', 'app/main.py'),
+                alsoFoundIn: ['app/web.py:10-12'],
+                suggestionContent: 'Add a regression test',
+            });
+            pullRequestManagerService.getChangedFiles.mockImplementation(
+                async (...args: any[]) => {
+                    args[6].onDiffSource('full');
+                    return [
+                        { filename: 'tests/test_web.py', patch: 'whole PR' },
+                    ];
+                },
+            );
+            const files = [
+                { filename: 'tests/test_web.py', patch: '+assert ok' },
+            ];
+            pullRequestManagerService.getFilePatchesBetweenCommits.mockResolvedValue(
+                {
+                    files,
+                    removed: [],
+                    unreadable: [],
+                },
+            );
+
+            await processor.process('job-1');
+
+            expect(
+                pullRequestManagerService.getFilePatchesBetweenCommits.mock
+                    .calls[0][0].filenames,
+            ).toEqual(['app/main.py', 'app/web.py', 'tests/test_web.py']);
+            expect(
+                suggestionService.checkImplementedSuggestions.mock.calls[0][0]
+                    .changedFiles,
+            ).toEqual(files);
+        });
+
         it('reads the anchor files at the reviewed commit and at the head, and checks that diff', async () => {
             fullDiff();
             savedSuggestions(sentSuggestion('s-1'), sentSuggestion('s-2', 'app/b.rb'));

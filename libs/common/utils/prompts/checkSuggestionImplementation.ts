@@ -37,16 +37,13 @@ Code review suggestions were left on the file below, then the developer pushed t
 - "implemented": the patch resolves the problem the suggestion raised. Any fix counts, not only "one_possible_fix".
 - "partially_implemented": the suggestion asked for several things and the patch resolves some, not all.
 - "not_implemented": the problem is still there: its lines untouched, only other code changed, or its lines edited (renamed, reformatted, moved, commented) without resolving it.
+- A diff --git header marks a separate changed file. For test requests, credit only new or strengthened checks that exercise the requested behavior and would fail on the reported regression. A matching filename, setup alone, or unrelated tests are insufficient.
 - Read only the patch ("+" added, "-" removed). Line numbers are from review time and may have shifted. If the patch does not show the problem resolved, answer "not_implemented".
 </rules>
 
-<file path=${JSON.stringify(payload.file.filename)}>
-${payload.file.patch}
-</file>
-
-<suggestions>
-${JSON.stringify(suggestions)}
-</suggestions>
+<evidence>
+${JSON.stringify({ file: payload.file, suggestions }).replace(/</g, '\\u003c')}
+</evidence>
 
 Return ONLY {"verdicts":[{"id":string,"implementationStatus":"implemented"|"partially_implemented"|"not_implemented"}]}, one entry per suggestion id above.`;
 };
