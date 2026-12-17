@@ -103,6 +103,14 @@ export interface BusinessValidationResponse {
     result: string;
     /** The same verdict, structured. Absent on servers older than the requirement-level verdict. */
     verdict?: BusinessValidationVerdict;
+    /**
+     * Set when the model response could not be read. The check failed.
+     * Absent on servers that only put the explanation in `result`.
+     */
+    error?: {
+        code: 'processing_error';
+        message: string;
+    };
 }
 
 /** Per task, the requirements with their state, evidence and action, plus changes not in the task. */

@@ -15,7 +15,12 @@ import {
     shouldVerifyValidationResult,
 } from './business-rules-verifier';
 import { parseBusinessRulesValidationResult } from './validation-result.parser';
-import type { TaskQuality, ValidationResult } from './validation.types';
+import {
+    VALIDATION_PROCESSING_ERROR,
+    VALIDATION_PROCESSING_ERROR_SUMMARY,
+    type TaskQuality,
+    type ValidationResult,
+} from './validation.types';
 import {
     deriveStatus,
     readValidationArtifact,
@@ -231,8 +236,11 @@ export class IntentJudge {
                 lastError instanceof Error
                     ? `Analyzer execution failed: ${lastError.message}`
                     : 'Analyzer execution failed.',
-            summary:
-                '❌ **Error processing validation**\n\nAn error occurred while processing the system response. Please try again.',
+            summary: VALIDATION_PROCESSING_ERROR_SUMMARY,
+            processingError: {
+                code: VALIDATION_PROCESSING_ERROR.code,
+                message: VALIDATION_PROCESSING_ERROR.message,
+            },
         };
     }
 

@@ -37,6 +37,11 @@ describe('IntentJudge · a model that does not answer in time (#2747)', () => {
         expect(verdict).toMatchObject({
             needsMoreInfo: true,
             reason: 'analyzer_failure',
+            processingError: {
+                code: 'processing_error',
+                message:
+                    'An error occurred while processing the system response. Please try again.',
+            },
         });
     });
 

@@ -14,7 +14,7 @@ import type {
     ReviewResult,
     Severity,
 } from '../../types/review.js';
-import { exitWithCode } from '../../utils/cli-exit.js';
+import { exitWithCode, isCliExitError } from '../../utils/cli-exit.js';
 import { cliDebug, cliError, cliInfo } from '../../utils/logger.js';
 import { createCommandContext } from '../../utils/command-context.js';
 import {
@@ -35,6 +35,7 @@ import {
 } from '../../utils/input-validation.js';
 import { applyFieldMask } from '../../utils/field-mask.js';
 import { formatReviewOutput } from '../../utils/review-output.js';
+import { businessValidationProcessingFailure } from './business-validation-failure.js';
 
 type PrSuggestionsOptions = {
     prUrl?: string;
@@ -541,6 +542,15 @@ async function businessValidationAction(
         }
 
         const response = await reviewService.triggerBusinessValidation(payload);
+        const processingFailure = businessValidationProcessingFailure(response);
+        if (processingFailure) {
+            throw new CommandError(
+                'VALIDATION_PROCESSING_FAILED',
+                processingFailure.message,
+                1,
+                processingFailure.details,
+            );
+        }
 
         if (structured) {
             const verdict = {
@@ -596,8 +606,15 @@ async function businessValidationAction(
         cliInfo('');
         cliInfo(response.result);
     } catch (error) {
-        if (ctx.isAgent) {
-            const normalized = normalizeCommandError(error);
+        if (isCliExitError(error)) {
+            throw error;
+        }
+
+        const normalized = normalizeCommandError(error);
+        const processingFailed =
+            normalized.code === 'VALIDATION_PROCESSING_FAILED';
+
+        if (ctx.isAgent || (structured && processingFailed)) {
             await emitAgentEnvelope(
                 buildAgentErrorEnvelope(
                     ctx.command,
@@ -614,7 +631,13 @@ async function businessValidationAction(
         }
 
         if (!globalOpts.quiet && !structured) {
-            spinner.fail(chalk.red('Failed to trigger business validation'));
+            spinner.fail(
+                chalk.red(
+                    processingFailed
+                        ? 'Business validation failed.'
+                        : 'Failed to trigger business validation',
+                ),
+            );
         }
 
         if (error instanceof Error) {

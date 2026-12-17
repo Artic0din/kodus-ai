@@ -7,6 +7,7 @@ export type CommandErrorCode =
     | 'NO_CHANGES'
     | 'API_REQUEST_FAILED'
     | 'REVIEW_TOO_LARGE'
+    | 'VALIDATION_PROCESSING_FAILED'
     | 'INTERNAL_ERROR';
 
 export interface AgentErrorPayload {
