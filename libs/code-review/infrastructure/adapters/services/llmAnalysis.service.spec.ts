@@ -199,6 +199,9 @@ describe('LLMAnalysisService — secondary analysis methods', () => {
             expect(arg.user).toBe(
                 prompt_checkSuggestionImplementation({ file, suggestions: asked }),
             );
+            expect(arg.user).toContain(
+                'A matching filename, setup alone, or unrelated tests are insufficient.',
+            );
             // Token usage and billing are keyed on this runName
             // (token-usage-tu.ts, backfill-tu.ts).
             expect(arg.runName).toBe('validateImplementedSuggestions');

@@ -500,6 +500,18 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
         },
     );
 
+    it('leaves a coverage request unmeasured when its matching test patch is missing', async () => {
+        const result = await check(
+            [sent('coverage', 'web.py', { suggestionContent: 'Add a test' })],
+            [{ filename: 'tests/test_web.py', patch: undefined }],
+        );
+
+        expect(result.unmeasured).toEqual([
+            { id: 'coverage', reason: 'diff_unavailable' },
+        ]);
+        expect(aiAnalysisService.checkSuggestionImplementation).not.toHaveBeenCalled();
+    });
+
     it('records diff_unavailable for a changed file the provider sent without a patch', async () => {
         answerAll(ImplementationStatus.IMPLEMENTED);
 
