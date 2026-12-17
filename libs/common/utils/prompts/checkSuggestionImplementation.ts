@@ -41,13 +41,9 @@ Code review suggestions were left on the file below, then the developer pushed t
 - Read only the patch ("+" added, "-" removed). Line numbers are from review time and may have shifted. If the patch does not show the problem resolved, answer "not_implemented".
 </rules>
 
-<file path=${JSON.stringify(payload.file.filename)}>
-${payload.file.patch}
-</file>
-
-<suggestions>
-${JSON.stringify(suggestions)}
-</suggestions>
+<evidence>
+${JSON.stringify({ file: payload.file, suggestions }).replace(/</g, '\\u003c')}
+</evidence>
 
 Return ONLY {"verdicts":[{"id":string,"implementationStatus":"implemented"|"partially_implemented"|"not_implemented"}]}, one entry per suggestion id above.`;
 };

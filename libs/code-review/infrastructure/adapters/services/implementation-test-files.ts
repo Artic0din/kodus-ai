@@ -1,10 +1,20 @@
 import type { ISuggestion } from '@libs/platformData/domain/pullRequests/interfaces/pullRequests.interface';
 
 const testPath =
-    /(?:^|\/)(?:__tests__|tests?|specs?)\/|(?:^|\/)test_|[._-](?:test|spec)\./i;
+    /(?:^|\/)(?:__tests__|tests?|specs?)\/|(?:^|\/)test_|[._-](?:tests?|spec)\./i;
 
-const isTest = (path: string) =>
+export const isTest = (path: string) =>
     testPath.test(path) || /Tests?\.[^.]+$/.test(path);
+
+// Compare the path above conventional source/test roots. For colocated
+// files without a root, require the same directory.
+function scope(path: string) {
+    const parts = path.split('/').slice(0, -1);
+    const root = parts.findIndex((part) =>
+        /^(?:src|app|lib|__tests__|tests?|specs?)$/i.test(part),
+    );
+    return (root < 0 ? parts : parts.slice(0, root)).join('/');
+}
 
 function subject(path: string) {
     return path
@@ -12,7 +22,7 @@ function subject(path: string) {
         .pop()!
         .replace(/\.[^.]+$/, '')
         .replace(/^test_/i, '')
-        .replace(/(?:[._-](?:test|spec)|Tests?)$/, '')
+        .replace(/(?:[._-](?:tests?|spec)|Tests?)$/, '')
         .replace(/\.(?:service|stage|controller)$/, '')
         .toLowerCase();
 }
@@ -35,9 +45,11 @@ export function relatedTestFiles<T extends { filename: string }>(
         return [];
 
     const name = subject(path);
+    const owner = scope(path);
     if (!name) return [];
     return files.filter(({ filename }) => {
-        if (filename === path || !isTest(filename)) return false;
+        if (filename === path || !isTest(filename) || scope(filename) !== owner)
+            return false;
         const candidate = subject(filename);
         return candidate === name || candidate.startsWith(name + '.');
     });

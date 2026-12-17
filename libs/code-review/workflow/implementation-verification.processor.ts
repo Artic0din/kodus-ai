@@ -257,15 +257,15 @@ export class ImplementationVerificationProcessor implements IJobProcessorService
                         ...new Set(
                             suggestionsToCheck.flatMap((s) =>
                                 s.relevantFile
-                                    ? [
-                                          ...suggestionLocations(s).map(
-                                              (l) => l.file,
-                                          ),
-                                          ...relatedTestFiles(
-                                              s,
-                                              changedFiles,
-                                          ).map((f) => f.filename),
-                                      ]
+                                    ? suggestionLocations(s).flatMap(
+                                          ({ file }) => [
+                                              file,
+                                              ...relatedTestFiles(
+                                                  { ...s, relevantFile: file },
+                                                  changedFiles,
+                                              ).map((f) => f.filename),
+                                          ],
+                                      )
                                     : [],
                             ),
                         ),

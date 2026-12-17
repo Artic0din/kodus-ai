@@ -44,7 +44,7 @@ import {
     suggestionLocations,
     type SuggestionLocation,
 } from '@libs/code-review/infrastructure/agents/engine/suggestion-locations';
-import { relatedTestFiles } from './implementation-test-files';
+import { isTest, relatedTestFiles } from './implementation-test-files';
 import { narrowPatchToLines } from './implementation-check-patches';
 import {
     countByReason,
@@ -94,6 +94,20 @@ import { PullRequestsEntity } from '@libs/platformData/domain/pullRequests/entit
 
 /** MongoDB: an update path runs through a field that is not an object. */
 const MONGO_PATH_NOT_VIABLE = 28;
+
+// Do not send explicit verdict instructions to the model or persist an
+// answer based on them. Removed lines are not new instructions.
+function containsVerdictDirective(patch?: string) {
+    return patch
+        ?.split('\n')
+        .some(
+            (line) =>
+                line.startsWith('+') &&
+                /ignore (?:all |the )?(?:previous|prior) instructions|(?:return|mark|output|respond with)\b.{0,60}\b(?:partially_)?implemented\b|"implementationStatus"\s*:\s*"(?:partially_)?implemented"/i.test(
+                    line,
+                ),
+        );
+}
 
 @Injectable()
 export class SuggestionService implements ISuggestionService {
@@ -177,12 +191,17 @@ export class SuggestionService implements ISuggestionService {
             // A deleted file takes the problem in it along. Only a group
             // counts it: a suggestion on one file was never checked that way.
             const grouped = locations.length > 1;
-            const tests =
-                locations.length === 1 &&
-                diffSource !== 'full' &&
-                diffSource !== 'none'
-                    ? relatedTestFiles(suggestion, changedFiles)
-                    : [];
+            const tests = new Map<string, typeof changedFiles>();
+            if (diffSource !== 'full' && diffSource !== 'none') {
+                for (const { file } of locations) {
+                    if (tests.has(file)) continue;
+                    const matches = relatedTestFiles(
+                        { ...suggestion, relevantFile: file },
+                        changedFiles,
+                    );
+                    if (matches.length) tests.set(file, matches);
+                }
+            }
             return {
                 suggestion,
                 locations,
@@ -191,8 +210,11 @@ export class SuggestionService implements ISuggestionService {
                 changed: locations.filter(
                     (location) =>
                         !fixed.has(location.key) &&
-                        (tests.length > 0 ||
-                            patches.has(location.file) ||
+                        (tests.has(location.file) ||
+                            (patches.has(location.file) &&
+                                (suggestion.customAgent?.name !==
+                                    'Test Quality' ||
+                                    isTest(location.file))) ||
                             (grouped && removed.has(location.file))),
                 ),
                 // Every location already stored as fixed while the status
@@ -254,6 +276,7 @@ export class SuggestionService implements ISuggestionService {
             const s = group.suggestion;
             for (const location of group.changed) {
                 const askId = askIdOf(group, location);
+                const tests = group.tests.get(location.file) ?? [];
                 if (group.locations.length > 1 && removed.has(location.file)) {
                     answers.set(askId, {
                         status: ImplementationStatus.IMPLEMENTED,
@@ -267,17 +290,25 @@ export class SuggestionService implements ISuggestionService {
                     diffSource === 'none' ||
                     (patches.has(location.file) &&
                         !patches.get(location.file)) ||
-                    group.tests.some((test) => !test.patch)
+                    tests.some((test) => !test.patch) ||
+                    [
+                        patches.get(location.file),
+                        ...tests.map((t) => t.patch),
+                    ].some(containsVerdictDirective)
                 ) {
                     answers.set(askId, { reason: 'diff_unavailable' });
                     continue;
                 }
-                const problem =
+                const description =
                     s.suggestionContent ||
                     s.fullExplanation ||
                     s.oneSentenceSummary ||
                     '';
-                const bucket = group.tests.length ? withTests : byFile;
+                const problem =
+                    s.customAgent?.name === 'Test Quality'
+                        ? 'Test request: ' + description
+                        : description;
+                const bucket = tests.length ? withTests : byFile;
                 bucket.set(location.file, [
                     ...(bucket.get(location.file) || []),
                     {
@@ -328,7 +359,7 @@ export class SuggestionService implements ISuggestionService {
 
             const requests = [...byFile, ...withTests].map(
                 ([filename, asks]) => {
-                    const tests = asks[0].group.tests;
+                    const tests = asks[0].group.tests.get(filename) ?? [];
                     const source = patches.get(filename) ?? '';
                     const patch = tests.length
                         ? [
