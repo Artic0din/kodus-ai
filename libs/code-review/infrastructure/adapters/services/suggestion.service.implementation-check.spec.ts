@@ -144,6 +144,64 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
         ]);
     });
 
+    it.each([
+        ['src/web.py', 'tests/web/test_web.py'],
+        [
+            'providers/local-sandbox.service.ts',
+            'providers/local-sandbox.sha256.spec.ts',
+        ],
+        [
+            'src/create-sandbox.stage.ts',
+            'test/unit/create-sandbox.stage.spec.ts',
+        ],
+    ])('checks a test request on %s against %s', async (source, spec) => {
+        answerAll(ImplementationStatus.IMPLEMENTED);
+        const patch = '@@ -0,0 +1 @@\n+assert result == expected';
+        const result = await check(
+            [
+                sent('coverage', source, {
+                    suggestionContent: 'Add a regression test for failure',
+                }),
+                sent('ordinary', source),
+            ],
+            [{ filename: spec, patch }],
+        );
+        expect(result.persisted).toEqual([
+            {
+                id: 'coverage',
+                implementationStatus: ImplementationStatus.IMPLEMENTED,
+            },
+        ]);
+        const [request] =
+            aiAnalysisService.checkSuggestionImplementation.mock.calls[0];
+        expect(request.file.patch).toContain(spec);
+        expect(request.file.patch).toContain(patch);
+        expect(request.suggestions).toHaveLength(1);
+    });
+
+    it('does not credit unrelated tests or a whole PR diff', async () => {
+        answerAll(ImplementationStatus.IMPLEMENTED);
+        const suggestions = [
+            sent('coverage', 'web.py', {
+                suggestionContent: 'Add missing tests',
+            }),
+        ];
+        for (const [filename, source] of [
+            ['test_other.py', 'incremental'],
+            ['test_web.py', 'full'],
+        ]) {
+            const result = await check(
+                suggestions,
+                [{ filename, patch: '+assert ok' }],
+                source,
+            );
+            expect(result.persisted).toEqual([]);
+        }
+        expect(
+            aiAnalysisService.checkSuggestionImplementation,
+        ).not.toHaveBeenCalled();
+    });
+
     it('skips with NO_RELEVANT_CHANGES when no suggested file changed', async () => {
         const result = await check(
             [sent('s-1', 'app/a.rb')],
