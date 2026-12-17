@@ -1078,39 +1078,92 @@ describe('ChatGPT plan route codes', () => {
         const err = new Error(
             'upstream said subscription_sharing_usage_limit_exceeded',
         );
-        expect(classifyLLMError(err).category).toBe(LlmErrorCategory.QUOTA_EXCEEDED);
+        expect(classifyLLMError(err).category).toBe(
+            LlmErrorCategory.QUOTA_EXCEEDED,
+        );
     });
 
     it('backstop: a 429 carrying the usage-limit code is quota, not a rate limit', () => {
         const err = planError(429, 'subscription_sharing_usage_limit_exceeded');
-        expect(classifyLLMError(err).category).toBe(LlmErrorCategory.QUOTA_EXCEEDED);
+        expect(classifyLLMError(err).category).toBe(
+            LlmErrorCategory.QUOTA_EXCEEDED,
+        );
     });
 
     it.each([
-        [402, 'subscription_sharing_usage_limit_exceeded', LlmErrorCategory.QUOTA_EXCEEDED, /chatgpt\.com\/settings\/usage/],
-        [401, 'subscription_sharing_invalid_user', LlmErrorCategory.AUTH_INVALID, /sign in again/i],
-        [401, 'chatgpt_plan_signed_out', LlmErrorCategory.AUTH_INVALID, /sign in again/i],
-        [401, 'subscription_sharing_user_not_eligible', LlmErrorCategory.AUTH_INVALID, /not available for this ChatGPT account/],
-        [401, 'chatpass_v2_account_blocked', LlmErrorCategory.AUTH_INVALID, /not available for this ChatGPT account/],
-        [503, 'subscription_sharing_usage_unavailable', LlmErrorCategory.TRANSIENT, /temporarily unavailable/],
-        [502, 'chatgpt_plan_stream_truncated', LlmErrorCategory.TRANSIENT, /ended early/],
-    ])('HTTP %i %s keeps its category and gets the route copy', (status, code, category, copy) => {
-        const classified = classifyLLMError(planError(status, code), 'chatgpt_plan');
-        expect(classified.category).toBe(category);
-        expect(classified.friendlyMessage).toMatch(copy);
-        expect(classified.friendlyMessage).not.toMatch(/API key/);
-    });
+        [
+            402,
+            'subscription_sharing_usage_limit_exceeded',
+            LlmErrorCategory.QUOTA_EXCEEDED,
+            /chatgpt\.com\/settings\/usage/,
+        ],
+        [
+            401,
+            'subscription_sharing_invalid_user',
+            LlmErrorCategory.AUTH_INVALID,
+            /sign in again/i,
+        ],
+        [
+            401,
+            'chatgpt_plan_signed_out',
+            LlmErrorCategory.AUTH_INVALID,
+            /sign in again/i,
+        ],
+        [
+            401,
+            'subscription_sharing_user_not_eligible',
+            LlmErrorCategory.AUTH_INVALID,
+            /not available for this ChatGPT account/,
+        ],
+        [
+            401,
+            'chatpass_v2_account_blocked',
+            LlmErrorCategory.AUTH_INVALID,
+            /not available for this ChatGPT account/,
+        ],
+        [
+            503,
+            'subscription_sharing_usage_unavailable',
+            LlmErrorCategory.TRANSIENT,
+            /temporarily unavailable/,
+        ],
+        [
+            502,
+            'chatgpt_plan_stream_truncated',
+            LlmErrorCategory.TRANSIENT,
+            /ended early/,
+        ],
+    ])(
+        'HTTP %i %s keeps its category and gets the route copy',
+        (status, code, category, copy) => {
+            const classified = classifyLLMError(
+                planError(status, code),
+                'chatgpt_plan',
+            );
+            expect(classified.category).toBe(category);
+            expect(classified.friendlyMessage).toMatch(copy);
+            expect(classified.friendlyMessage).not.toMatch(/API key/);
+        },
+    );
 
     it('a rejected request keeps the provider-message copy and is not failed over', () => {
-        const err = planError(400, 'subscription_sharing_unsupported_capability');
+        const err = planError(
+            400,
+            'subscription_sharing_unsupported_capability',
+        );
         const classified = classifyLLMError(err, 'chatgpt_plan');
         expect(classified.category).toBe(LlmErrorCategory.REQUEST_REJECTED);
-        expect(classified.friendlyMessage).toMatch(/refused the request for this model/);
+        expect(classified.friendlyMessage).toMatch(
+            /refused the request for this model/,
+        );
         expect(shouldFailoverToNextModel(err)).toBe(false);
     });
 
-    it('leaves other providers\' errors on their usual copy', () => {
-        const classified = classifyLLMError(errorWithStatus('invalid api key', 401), 'openai');
+    it("leaves other providers' errors on their usual copy", () => {
+        const classified = classifyLLMError(
+            errorWithStatus('invalid api key', 401),
+            'openai',
+        );
         expect(classified.friendlyMessage).toMatch(/API key/);
     });
 });
@@ -2038,4 +2091,69 @@ describe('providerRetryDelayMs (#2130 QA)', () => {
             ).category,
         ).toBe(LlmErrorCategory.RATE_LIMIT);
     });
+});
+
+describe('deprecated / retired models (HTTP 410 and deprecation prose)', () => {
+    it('maps HTTP 410 Gone with deprecation prose to MODEL_NOT_FOUND and allows failover', () => {
+        const err = errorWithStatus(
+            'Model muse-ember-1.1-free has been deprecated. Use muse-ember-1.1 instead.',
+            410,
+        );
+        const info = classifyLLMError(err, 'openai_compatible');
+        expect(info.category).toBe(LlmErrorCategory.MODEL_NOT_FOUND);
+        expect(info.friendlyMessage).toMatch(/not available on the provider/i);
+        expect(shouldFailoverToNextModel(err)).toBe(true);
+        expect(llmErrorLogLevel(err)).toBe('warn');
+    });
+
+    it('maps bare HTTP 410 Gone to MODEL_NOT_FOUND', () => {
+        const err = errorWithStatus('Gone', 410);
+        expect(classifyLLMError(err).category).toBe(
+            LlmErrorCategory.MODEL_NOT_FOUND,
+        );
+    });
+
+    it('maps HTTP 410 with access-denied prose to MODEL_ACCESS_DENIED', () => {
+        const err = errorWithStatus(
+            'Your project does not have access to this model.',
+            410,
+        );
+        expect(classifyLLMError(err).category).toBe(
+            LlmErrorCategory.MODEL_ACCESS_DENIED,
+        );
+    });
+
+    it.each([
+        'Model muse-ember-1.1-free has been deprecated. Use muse-ember-1.1 instead.',
+        'The model `gpt-4-0314` has been deprecated',
+        'Model gpt-4-0314 was deprecated',
+        'Model gpt-4-0314 is no longer supported',
+        'model_deprecated',
+        'deprecated model: claude-2.1',
+    ])(
+        'maps deprecated-model prose without HTTP 410 to MODEL_NOT_FOUND: %s',
+        (msg) => {
+            expect(classifyLLMError(new Error(msg)).category).toBe(
+                LlmErrorCategory.MODEL_NOT_FOUND,
+            );
+            expect(classifyLLMError(errorWithStatus(msg, 400)).category).toBe(
+                LlmErrorCategory.MODEL_NOT_FOUND,
+            );
+        },
+    );
+
+    it.each([
+        "Parameter 'functions' for this model is deprecated. Use 'tools' instead.",
+        'Error: the model parameter is deprecated. Use tools instead.',
+        'Invalid request: deprecated model parameter supplied.',
+    ])(
+        'keeps a 400 about a deprecated parameter on REQUEST_REJECTED: %s',
+        (msg) => {
+            const err = errorWithStatus(msg, 400);
+            expect(classifyLLMError(err).category).toBe(
+                LlmErrorCategory.REQUEST_REJECTED,
+            );
+            expect(shouldFailoverToNextModel(err)).toBe(false);
+        },
+    );
 });
