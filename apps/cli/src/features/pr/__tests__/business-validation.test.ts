@@ -16,6 +16,7 @@ vi.mock('../../../services/git.service.js', () => ({
 import { reviewService } from '../../../services/review.service.js';
 import { gitService } from '../../../services/git.service.js';
 import { CliExitError } from '../../../utils/cli-exit.js';
+import { BUSINESS_VALIDATION_PROCESSING_ERROR_MESSAGE } from '../business-validation-failure.js';
 import { createPrCommand } from '../command.js';
 
 const verdict = {
@@ -289,5 +290,283 @@ describe('kodus pr business-validation', () => {
 
             expect(await run([], ['--task-url', url])).toContain(result);
         });
+    });
+});
+
+const PROCESSING_ERROR_TEXT = `❌ **Error processing validation**\n\n${BUSINESS_VALIDATION_PROCESSING_ERROR_MESSAGE}`;
+
+const compliantVerdict = {
+    status: 'compliant' as const,
+    passed: true,
+    tasks: [
+        {
+            tracker: 'Azure DevOps',
+            id: 'AB#8',
+            requirements: [
+                {
+                    requirement: 'Defaults to comfortable',
+                    source: 'AC #2',
+                    state: 'met',
+                    evidence: [{ file: 'src/settings/density.ts', line: 6 }],
+                    confidence: 'high',
+                },
+            ],
+            outOfScope: [],
+        },
+    ],
+};
+
+const compliantResponse = {
+    ...response,
+    result: 'AB#8 · Compact density toggle\n  MET            AC #2 Defaults to comfortable\n\nstatus: compliant (--format json for the full verdict)',
+    verdict: compliantVerdict,
+};
+
+const processingResponse = {
+    ...response,
+    result: PROCESSING_ERROR_TEXT,
+    verdict: {
+        status: 'skipped' as const,
+        passed: false,
+        reason: 'judge_failed',
+        message: PROCESSING_ERROR_TEXT,
+        tasks: [],
+    },
+    error: {
+        code: 'processing_error' as const,
+        message: BUSINESS_VALIDATION_PROCESSING_ERROR_MESSAGE,
+    },
+};
+
+const malformedProcessingResponse = {
+    ...response,
+    result: PROCESSING_ERROR_TEXT,
+    verdict: undefined,
+    error: undefined,
+};
+
+async function capture(
+    args: string[],
+    options = ['--task-id', 'AB#8'],
+): Promise<{
+    stdout: string;
+    visible: string;
+    exit?: CliExitError;
+}> {
+    const stdout: string[] = [];
+    const visible: string[] = [];
+    const push = (target: string[]) => (chunk: unknown) => {
+        const text = String(chunk);
+        target.push(text);
+        visible.push(text);
+        return true;
+    };
+    vi.spyOn(process.stdout, 'write').mockImplementation(push(stdout) as never);
+    vi.spyOn(process.stderr, 'write').mockImplementation(
+        push(visible) as never,
+    );
+    vi.spyOn(console, 'log').mockImplementation((...parts) => {
+        visible.push(`${parts.join(' ')}\n`);
+    });
+    vi.spyOn(console, 'error').mockImplementation((...parts) => {
+        visible.push(`${parts.join(' ')}\n`);
+    });
+
+    let exit: CliExitError | undefined;
+    try {
+        await program().parseAsync([
+            'node',
+            'kodus',
+            ...args,
+            'pr',
+            'business-validation',
+            ...options,
+        ]);
+    } catch (error) {
+        if (error instanceof CliExitError) {
+            exit = error;
+        } else {
+            throw error;
+        }
+    }
+
+    return { stdout: stdout.join(''), visible: visible.join(''), exit };
+}
+
+describe('business validation outcomes', () => {
+    beforeEach(() => {
+        vi.mocked(gitService.getWorkingTreeDiff).mockResolvedValue(
+            'diff --git a/x.ts b/x.ts\n+const x = 1;\n',
+        );
+        vi.mocked(gitService.extractOrgRepo).mockResolvedValue({
+            org: 'acme',
+            repo: 'notes',
+        } as never);
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    describe('processing errors', () => {
+        it.each([
+            ['structured error', processingResponse],
+            ['malformed result text', malformedProcessingResponse],
+        ])(
+            'fails a %s in human mode without saying the check completed',
+            async (_label, body) => {
+                vi.mocked(
+                    reviewService.triggerBusinessValidation,
+                ).mockResolvedValue(body as never);
+
+                const { visible, exit } = await capture([]);
+
+                expect(exit?.exitCode).toBe(1);
+                expect(visible).toContain(
+                    BUSINESS_VALIDATION_PROCESSING_ERROR_MESSAGE,
+                );
+                expect(visible).not.toContain('Business validation completed.');
+            },
+        );
+
+        it.each([
+            ['--format json', ['--format', 'json']],
+            ['--agent', ['--agent']],
+        ])('returns an error envelope for %s', async (_label, args) => {
+            vi.mocked(
+                reviewService.triggerBusinessValidation,
+            ).mockResolvedValue(processingResponse as never);
+
+            const { stdout, exit } = await capture(args);
+
+            expect(exit?.exitCode).toBe(1);
+            expect(JSON.parse(stdout)).toMatchObject({
+                ok: false,
+                command: 'pr business-validation',
+                data: null,
+                error: {
+                    code: 'VALIDATION_PROCESSING_FAILED',
+                    message: BUSINESS_VALIDATION_PROCESSING_ERROR_MESSAGE,
+                    details: {
+                        code: 'processing_error',
+                        reason: 'judge_failed',
+                    },
+                },
+            });
+        });
+
+        it('returns an error envelope for malformed text in json and agent mode', async () => {
+            for (const args of [['--format', 'json'], ['--agent']]) {
+                vi.mocked(
+                    reviewService.triggerBusinessValidation,
+                ).mockResolvedValue(malformedProcessingResponse as never);
+
+                const { stdout, exit } = await capture(args);
+
+                expect(exit?.exitCode).toBe(1);
+                expect(JSON.parse(stdout)).toMatchObject({
+                    ok: false,
+                    error: {
+                        code: 'VALIDATION_PROCESSING_FAILED',
+                        message: BUSINESS_VALIDATION_PROCESSING_ERROR_MESSAGE,
+                    },
+                });
+            }
+        });
+    });
+
+    describe('a real noncompliance', () => {
+        beforeEach(() => {
+            vi.mocked(
+                reviewService.triggerBusinessValidation,
+            ).mockResolvedValue(response as never);
+        });
+
+        it('prints the gap in human mode and exits 0', async () => {
+            const { visible, exit } = await capture([]);
+
+            expect(exit).toBeUndefined();
+            expect(visible).toContain(
+                'MISSING        AC #2 Defaults to comfortable',
+            );
+            expect(visible).not.toContain(
+                BUSINESS_VALIDATION_PROCESSING_ERROR_MESSAGE,
+            );
+        });
+
+        it('prints the verdict as json', async () => {
+            const { stdout, exit } = await capture(['--format', 'json']);
+
+            expect(exit).toBeUndefined();
+            expect(JSON.parse(stdout)).toMatchObject({
+                status: 'issues_found',
+                passed: false,
+            });
+        });
+
+        it('wraps the verdict in a success envelope for agents', async () => {
+            const { stdout, exit } = await capture(['--agent']);
+
+            expect(exit).toBeUndefined();
+            expect(JSON.parse(stdout)).toMatchObject({
+                ok: true,
+                error: null,
+                data: { status: 'issues_found', passed: false },
+            });
+        });
+    });
+
+    describe('a compliant result', () => {
+        beforeEach(() => {
+            vi.mocked(
+                reviewService.triggerBusinessValidation,
+            ).mockResolvedValue(compliantResponse as never);
+        });
+
+        it('prints the met requirement in human mode and exits 0', async () => {
+            const { visible, exit } = await capture([]);
+
+            expect(exit).toBeUndefined();
+            expect(visible).toContain(
+                'MET            AC #2 Defaults to comfortable',
+            );
+            expect(visible).toContain('Business validation completed.');
+            expect(visible).not.toContain(
+                BUSINESS_VALIDATION_PROCESSING_ERROR_MESSAGE,
+            );
+        });
+
+        it('prints the verdict as json', async () => {
+            const { stdout, exit } = await capture(['--format', 'json']);
+
+            expect(exit).toBeUndefined();
+            expect(JSON.parse(stdout)).toMatchObject({
+                status: 'compliant',
+                passed: true,
+            });
+        });
+
+        it('wraps the verdict in a success envelope for agents', async () => {
+            const { stdout, exit } = await capture(['--agent']);
+
+            expect(exit).toBeUndefined();
+            expect(JSON.parse(stdout)).toMatchObject({
+                ok: true,
+                error: null,
+                data: { status: 'compliant', passed: true },
+            });
+        });
+    });
+
+    it('does not fail a finished verdict that mentions the processing-error phrase', async () => {
+        vi.mocked(reviewService.triggerBusinessValidation).mockResolvedValue({
+            ...response,
+            result: `MISSING a requirement\n${PROCESSING_ERROR_TEXT}`,
+        } as never);
+
+        const { exit, stdout } = await capture(['--format', 'json']);
+
+        expect(exit).toBeUndefined();
+        expect(JSON.parse(stdout)).toMatchObject({ status: 'issues_found' });
     });
 });

@@ -2,7 +2,11 @@ import { extractJsonFromText } from '@libs/llm/structured-output-repair';
 
 import { asRecord, safeJsonParse } from '../value-utils';
 
-import { ValidationResult } from './validation.types';
+import {
+    VALIDATION_PROCESSING_ERROR,
+    VALIDATION_PROCESSING_ERROR_SUMMARY,
+    ValidationResult,
+} from './validation.types';
 import {
     deriveStatus,
     parseOutOfScope,
@@ -11,8 +15,7 @@ import {
     parseValidationStatus,
 } from './validation-verdict';
 
-const PARSER_FALLBACK_SUMMARY =
-    '❌ **Error processing validation**\n\nAn error occurred while processing the system response. Please try again.';
+const PARSER_FALLBACK_SUMMARY = VALIDATION_PROCESSING_ERROR_SUMMARY;
 const PARSER_FALLBACK_MISSING_INFO =
     'Error parsing validation result. Please try again.';
 
@@ -26,7 +29,18 @@ export function parseBusinessRulesValidationResult(
     }
 
     if (typeof unwrapped === 'string') {
+        if (isProcessingErrorText(unwrapped)) {
+            return buildParserFallbackResult();
+        }
+
         const extracted = extractFieldsFromString(unwrapped);
+        if (
+            (extracted.summary && isProcessingErrorText(extracted.summary)) ||
+            (extracted.missingInfo &&
+                isProcessingErrorText(extracted.missingInfo))
+        ) {
+            return buildParserFallbackResult();
+        }
         if (extracted.summary) {
             return {
                 needsMoreInfo: extracted.needsMoreInfo ?? false,
@@ -36,7 +50,7 @@ export function parseBusinessRulesValidationResult(
         }
 
         const normalized = unwrapped.trim();
-        if (!normalized) {
+        if (!normalized || looksLikeBrokenJson(normalized)) {
             return buildParserFallbackResult();
         }
 
@@ -65,7 +79,27 @@ function buildParserFallbackResult(): ValidationResult {
         confidence: 'low',
         missingInfo: PARSER_FALLBACK_MISSING_INFO,
         summary: PARSER_FALLBACK_SUMMARY,
+        processingError: {
+            code: VALIDATION_PROCESSING_ERROR.code,
+            message: VALIDATION_PROCESSING_ERROR.message,
+        },
     };
+}
+
+function isProcessingErrorText(value: string): boolean {
+    const normalized = value.toLowerCase();
+    return (
+        normalized.includes('error processing validation') ||
+        normalized.includes(
+            'error occurred while processing the system response',
+        ) ||
+        normalized.includes('error parsing validation result')
+    );
+}
+
+/** A `{` / `[` reply that did not parse is a broken payload, not a summary. */
+function looksLikeBrokenJson(value: string): boolean {
+    return value.startsWith('{') || value.startsWith('[');
 }
 
 function unwrapValidationResult(result: unknown): unknown {
@@ -194,6 +228,17 @@ function tryParseValidationObject(
     const status = derived?.status ?? parseValidationStatus(record.status);
     const findings =
         derived?.findings ?? parseValidationFindings(record.findings);
+
+    if (
+        !requirements &&
+        !status &&
+        !findings &&
+        (reason === 'parser_fallback' ||
+            isProcessingErrorText(summary) ||
+            isProcessingErrorText(missingInfo))
+    ) {
+        return buildParserFallbackResult();
+    }
 
     return {
         needsMoreInfo: record.needsMoreInfo === true,

@@ -1,0 +1,104 @@
+import {
+    VALIDATION_PROCESSING_ERROR,
+    VALIDATION_PROCESSING_ERROR_SUMMARY,
+} from './validation.types';
+import { parseBusinessRulesValidationResult } from './validation-result.parser';
+
+describe('parseBusinessRulesValidationResult processing errors', () => {
+    it('marks an empty reply as a processing error', () => {
+        const result = parseBusinessRulesValidationResult('   ');
+
+        expect(result.processingError).toEqual({
+            code: 'processing_error',
+            message: VALIDATION_PROCESSING_ERROR.message,
+        });
+        expect(result.reason).toBe('parser_fallback');
+        expect(result.needsMoreInfo).toBe(true);
+        expect(result.status).toBeUndefined();
+    });
+
+    it('marks the processing-error prose as a failure, not a summary', () => {
+        const result = parseBusinessRulesValidationResult(
+            VALIDATION_PROCESSING_ERROR.message,
+        );
+
+        expect(result.reason).toBe('parser_fallback');
+        expect(result.processingError?.code).toBe('processing_error');
+        expect(result.status).toBeUndefined();
+    });
+
+    it('marks the markdown processing error as a failure', () => {
+        const result = parseBusinessRulesValidationResult(
+            VALIDATION_PROCESSING_ERROR_SUMMARY,
+        );
+
+        expect(result.reason).toBe('parser_fallback');
+        expect(result.processingError?.code).toBe('processing_error');
+    });
+
+    it('marks broken JSON as a processing error', () => {
+        const result = parseBusinessRulesValidationResult('{ "summary": ');
+
+        expect(result.processingError?.code).toBe('processing_error');
+        expect(result.reason).toBe('parser_fallback');
+        expect(result.summary).toBe(VALIDATION_PROCESSING_ERROR_SUMMARY);
+    });
+
+    it('marks an object whose only content is the processing error', () => {
+        const result = parseBusinessRulesValidationResult({
+            summary: VALIDATION_PROCESSING_ERROR_SUMMARY,
+        });
+
+        expect(result.reason).toBe('parser_fallback');
+        expect(result.processingError).toEqual({
+            code: 'processing_error',
+            message: VALIDATION_PROCESSING_ERROR.message,
+        });
+    });
+
+    it('keeps a compliant verdict', () => {
+        const result = parseBusinessRulesValidationResult({
+            needsMoreInfo: false,
+            summary: 'All requirements are met.',
+            requirements: [
+                {
+                    requirement: 'Persists per user',
+                    state: 'met',
+                    confidence: 'high',
+                },
+            ],
+        });
+
+        expect(result.status).toBe('compliant');
+        expect(result.processingError).toBeUndefined();
+    });
+
+    it('keeps a noncompliant verdict', () => {
+        const result = parseBusinessRulesValidationResult({
+            needsMoreInfo: false,
+            summary: 'A requirement is missing.',
+            requirements: [
+                {
+                    requirement: 'Defaults to comfortable',
+                    state: 'missing',
+                    confidence: 'high',
+                },
+            ],
+        });
+
+        expect(result.status).toBe('issues_found');
+        expect(result.processingError).toBeUndefined();
+    });
+
+    it('keeps ordinary prose that is not a processing error', () => {
+        const result = parseBusinessRulesValidationResult(
+            'The discount applies to annual plans only.',
+        );
+
+        expect(result.processingError).toBeUndefined();
+        expect(result.summary).toBe(
+            'The discount applies to annual plans only.',
+        );
+        expect(result.reason).toBeUndefined();
+    });
+});

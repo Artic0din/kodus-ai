@@ -18,6 +18,23 @@ export type BusinessLogicReason =
     | 'analyzer_timeout'
     | 'parser_fallback';
 
+/**
+ * The model response could not be read. This is a failure, not a verdict:
+ * `summary` only explains it.
+ */
+export const VALIDATION_PROCESSING_ERROR = {
+    code: 'processing_error',
+    message:
+        'An error occurred while processing the system response. Please try again.',
+} as const;
+
+export const VALIDATION_PROCESSING_ERROR_SUMMARY = `❌ **Error processing validation**\n\n${VALIDATION_PROCESSING_ERROR.message}`;
+
+export type ValidationProcessingError = {
+    code: typeof VALIDATION_PROCESSING_ERROR.code;
+    message: string;
+};
+
 /** The analyzer's conclusion on a completed analysis. */
 export type ValidationStatus = 'compliant' | 'issues_found' | 'scope_mismatch';
 export type ValidationFindingSeverity = 'must_fix' | 'suggestion' | 'info';
@@ -45,6 +62,11 @@ export interface ValidationResult {
     outOfScope?: OutOfScopeChange[];
     /** The whole diff works on a different domain than the task. */
     scopeMismatch?: boolean;
+    /**
+     * Set when the response could not be read. Not a verdict: callers fail
+     * the command instead of printing `summary` as a completed check.
+     */
+    processingError?: ValidationProcessingError;
 }
 
 /**
