@@ -108,6 +108,13 @@ describe('GetEnrichedPullRequestsUseCase repository lookup', () => {
                 full_name: 'Artic0din/DownStream',
                 http_url: 'https://github.com/threadalus/DownStream',
             },
+            {
+                id: 'repo-other',
+                name: 'DownStream',
+                organizationName: 'OtherOrg',
+                full_name: 'OtherOrg/DownStream',
+                http_url: 'https://github.com/OtherOrg/DownStream',
+            },
         ]);
 
         const filters = await useCase.resolveExecutionFilters(
@@ -117,6 +124,8 @@ describe('GetEnrichedPullRequestsUseCase repository lookup', () => {
             org,
         );
 
+        // Two same short names → short-name fallback is ambiguous; only
+        // http_url matching must pick the current clone URL.
         expect(filters?.allowedRepositoryIds).toEqual(['1459373350']);
     });
 
@@ -150,6 +159,47 @@ describe('GetEnrichedPullRequestsUseCase repository lookup', () => {
                     repositoryName: 'other-org/MissingRepo',
                     pullRequestNumber: 394,
                 },
+                org,
+            ),
+        ).resolves.toBeNull();
+    });
+
+    it('keeps an unqualified name filter when it matches no configured repo', async () => {
+        const { useCase } = buildUseCase();
+
+        await expect(
+            useCase.resolveExecutionFilters(
+                { repositoryName: 'MissingRepo', pullRequestNumber: 394 },
+                org,
+            ),
+        ).resolves.toEqual({
+            allowedRepositoryIds: undefined,
+            repositoryNameFilter: 'MissingRepo',
+            prFilters: undefined,
+        });
+    });
+
+    it('does not short-name-fallback when multiple same-named repos are configured', async () => {
+        const { useCase } = buildUseCase([
+            {
+                id: 'repo-a',
+                name: 'api',
+                organizationName: 'orgA',
+                full_name: 'orgA/api',
+                http_url: 'https://github.com/orgA/api',
+            },
+            {
+                id: 'repo-b',
+                name: 'api',
+                organizationName: 'orgB',
+                full_name: 'orgB/api',
+                http_url: 'https://github.com/orgB/api',
+            },
+        ]);
+
+        await expect(
+            useCase.resolveExecutionFilters(
+                { repositoryName: 'orgC/api', pullRequestNumber: 1 },
                 org,
             ),
         ).resolves.toBeNull();

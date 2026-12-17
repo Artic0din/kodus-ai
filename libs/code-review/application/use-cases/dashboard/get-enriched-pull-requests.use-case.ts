@@ -1367,16 +1367,14 @@ export class GetEnrichedPullRequestsUseCase implements IUseCase {
 
         // Renamed GitHub owner: origin is new-owner/repo, config still has the
         // old owner on full_name / organizationName. Repo id and short name
-        // stay stable — match the short name when the lookup carried an owner.
+        // stay stable — match the short name only when it is unambiguous.
         if (lookup.ownerRepo) {
             const byShortName = repositories.filter(
                 (repo) =>
                     repo.name?.toLowerCase() === lookup.repoName.toLowerCase(),
             );
-            if (byShortName.length > 0) {
-                return Array.from(
-                    new Set(byShortName.map((repo) => String(repo.id))),
-                );
+            if (byShortName.length === 1) {
+                return [String(byShortName[0].id)];
             }
         }
 
