@@ -449,6 +449,10 @@ function matchByHttpStatus(
         // Most other provider 404s on the inference endpoint are model-not-found.
         return LlmErrorCategory.MODEL_NOT_FOUND;
     }
+    if (status === 410) {
+        // 410 Gone on an inference endpoint means a deprecated or retired model.
+        return LlmErrorCategory.MODEL_NOT_FOUND;
+    }
     // 499 is the gateway status for a request its upstream dropped (nginx,
     // LiteLLM and Codex-account proxies use it): the same call can succeed.
     if ((status >= 500 && status < 600) || status === 499) {
@@ -995,11 +999,16 @@ function matchByMessage(
     if (
         lower.includes('model_not_found') ||
         lower.includes('model not found') ||
+        lower.includes('model_deprecated') ||
         lower.includes('no such model') ||
         lower.includes('does not exist') ||
         // An OpenAI-compatible gateway that does not serve this model over the
         // chat-completions protocol it was called with.
-        lower.includes('does not support this protocol')
+        lower.includes('does not support this protocol') ||
+        /\bdeprecated model\b/.test(lower) ||
+        /(?:^|[.!?:]\s+|["'(,])(?:the\s+|this\s+)?model\s+(?:[`'"a-z0-9._:/-]+\s+)?(?:has been|is)\s+deprecated\b/.test(
+            lower,
+        )
     ) {
         return LlmErrorCategory.MODEL_NOT_FOUND;
     }
