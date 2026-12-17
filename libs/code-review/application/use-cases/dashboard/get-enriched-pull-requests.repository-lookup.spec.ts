@@ -99,6 +99,28 @@ describe('GetEnrichedPullRequestsUseCase repository lookup', () => {
         expect(filters?.repositoryNameFilter).toBeUndefined();
     });
 
+    it('keeps nested-namespace path segments when matching full_name', async () => {
+        const { useCase } = buildUseCase([
+            {
+                id: 'gitlab-nested',
+                name: 'repo',
+                organizationName: 'group',
+                full_name: 'group/subgroup/repo',
+                http_url: 'https://gitlab.com/group/subgroup/repo',
+            },
+        ]);
+
+        const filters = await useCase.resolveExecutionFilters(
+            {
+                repositoryName: 'https://gitlab.com/group/subgroup/repo.git',
+                pullRequestNumber: 12,
+            },
+            org,
+        );
+
+        expect(filters?.allowedRepositoryIds).toEqual(['gitlab-nested']);
+    });
+
     it('matches configured http_url when the clone URL owner is current', async () => {
         const { useCase } = buildUseCase([
             {

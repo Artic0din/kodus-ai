@@ -141,18 +141,32 @@ type RepositoryLookup = {
     repoName: string;
 };
 
+/** Trim leading/trailing `/` without a user-input regex (CodeQL). */
+const trimPathSlashes = (value: string): string => {
+    let start = 0;
+    let end = value.length;
+    while (start < end && value[start] === '/') {
+        start += 1;
+    }
+    while (end > start && value[end - 1] === '/') {
+        end -= 1;
+    }
+    return value.slice(start, end);
+};
+
 /** Strip protocol / auth / .git so HTTPS and SSH remotes compare equal. */
 const normalizeGitRemotePath = (value: string): string =>
-    value
-        .trim()
-        .toLowerCase()
-        .replace(/^(?:https?:\/\/|git@|ssh:\/\/)/, '')
-        .replace(/:(?!\/)/, '/')
-        .replace(/\.git$/, '')
-        .replace(/\/+$/, '');
+    trimPathSlashes(
+        value
+            .trim()
+            .toLowerCase()
+            .replace(/^(?:https?:\/\/|git@|ssh:\/\/)/, '')
+            .replace(/:(?!\/)/, '/')
+            .replace(/\.git$/, ''),
+    );
 
 const parseRepositoryLookup = (rawInput: string): RepositoryLookup => {
-    const raw = rawInput.trim().replace(/^\/+|\/+$/g, '');
+    const raw = trimPathSlashes(rawInput.trim());
     const normalized = raw.toLowerCase().replace(/\.git$/, '');
     const remotePath = normalizeGitRemotePath(raw);
     const parts = remotePath.split('/').filter(Boolean);
@@ -160,19 +174,17 @@ const parseRepositoryLookup = (rawInput: string): RepositoryLookup => {
     let ownerRepo: string | undefined;
     let repoName = normalized;
 
-    if (parts.length >= 2) {
+    if (parts.length >= 1) {
+        // Keep the full path after a host so nested namespaces
+        // (group/subgroup/repo) still match configured full_name.
         const hostLike = parts[0].includes('.');
-        if (hostLike && parts.length >= 3) {
-            ownerRepo = `${parts[1]}/${parts[parts.length - 1]}`;
-            repoName = parts[parts.length - 1];
-        } else if (!hostLike) {
-            ownerRepo = `${parts[0]}/${parts[parts.length - 1]}`;
-            repoName = parts[parts.length - 1];
-        } else {
-            repoName = parts[parts.length - 1];
+        const pathParts = hostLike ? parts.slice(1) : parts;
+        if (pathParts.length >= 2) {
+            ownerRepo = pathParts.join('/');
+            repoName = pathParts[pathParts.length - 1];
+        } else if (pathParts.length === 1) {
+            repoName = pathParts[0];
         }
-    } else if (parts.length === 1) {
-        repoName = parts[0];
     }
 
     return { raw, normalized, remotePath, ownerRepo, repoName };
