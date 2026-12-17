@@ -1,8 +1,33 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RealReviewApi } from '../review.api.js';
 import { CommandError } from '../../../utils/command-errors.js';
+import { setCliOutputMode } from '../../../utils/logger.js';
+
+const DIFF_MARKER = 'DIFF_MARKER_7f3a9c';
+const AUTH_MARKER = 'kodus_auth_marker_7f3a9c';
+const STATUS_BODY_MARKER = 'STATUS_BODY_MARKER_7f3a9c';
+const RESULT_MARKER = 'RESULT_MARKER_7f3a9c';
+
+function installInstantPollClock(): void {
+    let now = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const realSetTimeout = globalThis.setTimeout.bind(globalThis);
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+        handler: TimerHandler,
+        timeout?: number,
+        ...args: unknown[]
+    ) => {
+        now += typeof timeout === 'number' ? timeout : 0;
+        return realSetTimeout(handler, 0, ...(args as []));
+    }) as typeof setTimeout);
+}
 
 describe('RealReviewApi', () => {
+    afterEach(() => {
+        setCliOutputMode({ quiet: false, verbose: false });
+        vi.restoreAllMocks();
+    });
+
     it('fails fast with REVIEW_TOO_LARGE before submitting an oversized payload', async () => {
         // Working-tree reviews inline full file contents, so a large
         // changeset can produce a body bigger than the API accepts. The CLI
@@ -139,5 +164,88 @@ describe('RealReviewApi', () => {
                 }),
             },
         );
+    });
+
+    it('reports periodic verbose progress while a review job stays pending, then completes without leaking the request', async () => {
+        setCliOutputMode({ quiet: false, verbose: true });
+        installInstantPollClock();
+        const errorSpy = vi
+            .spyOn(console, 'error')
+            .mockImplementation(() => {});
+
+        const pending = {
+            jobId: 'job-1',
+            status: 'PENDING' as const,
+            createdAt: '2020-01-01T00:00:00.000Z',
+            publicDiff: STATUS_BODY_MARKER,
+        };
+        const processing = {
+            jobId: 'job-1',
+            status: 'PROCESSING' as const,
+            createdAt: '2020-01-01T00:00:00.000Z',
+            startedAt: '2020-01-01T00:00:01.000Z',
+        };
+        const completed = {
+            jobId: 'job-1',
+            status: 'COMPLETED' as const,
+            createdAt: '2020-01-01T00:00:00.000Z',
+            startedAt: '2020-01-01T00:00:01.000Z',
+            result: {
+                summary: RESULT_MARKER,
+                issues: [],
+                filesAnalyzed: 1,
+                duration: 4,
+            },
+        };
+        // Poll sleeps are 1s, 2s, 4s, then 5s. Elapsed at each status read:
+        // 1s, 3s, 7s, 12s, 17s, 22s, 27s. Heartbeat is 15s, so queued logs
+        // at 1s and 17s, then executing, then completed.
+        const polls = [
+            pending,
+            pending,
+            pending,
+            pending,
+            pending,
+            processing,
+            completed,
+        ];
+        let pollIndex = 0;
+        const requestWithRetry = vi.fn(
+            async (endpoint: string, _options?: RequestInit) => {
+                if (endpoint === '/cli/review') {
+                    return { jobId: 'job-1', status: 'PENDING' };
+                }
+                const response = polls[pollIndex];
+                pollIndex += 1;
+                if (!response) {
+                    throw new Error(`unexpected poll ${pollIndex}`);
+                }
+                return response;
+            },
+        );
+
+        const api = new RealReviewApi(requestWithRetry);
+        const result = await api.analyze(DIFF_MARKER, AUTH_MARKER);
+
+        expect(result.summary).toBe(RESULT_MARKER);
+        const sent = JSON.stringify(requestWithRetry.mock.calls);
+        expect(sent).toContain(DIFF_MARKER);
+        expect(sent).toContain(AUTH_MARKER);
+
+        const lines = errorSpy.mock.calls.map((call) =>
+            call.map((part) => String(part)).join(' '),
+        );
+        const progress = lines.filter((line) => line.includes('CLI review'));
+        expect(progress).toEqual([
+            '[verbose] CLI review queued (PENDING), elapsed 1s',
+            '[verbose] CLI review queued (PENDING), elapsed 17s',
+            '[verbose] CLI review executing (PROCESSING), elapsed 22s',
+            '[verbose] CLI review completed (COMPLETED), elapsed 27s',
+        ]);
+        const logged = lines.join('\n');
+        expect(logged).not.toContain(DIFF_MARKER);
+        expect(logged).not.toContain(AUTH_MARKER);
+        expect(logged).not.toContain(STATUS_BODY_MARKER);
+        expect(logged).not.toContain(RESULT_MARKER);
     });
 });

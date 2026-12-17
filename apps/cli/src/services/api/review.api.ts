@@ -8,6 +8,7 @@ import type {
 import type { GitMetrics, IReviewApi } from './api.interface.js';
 import { requestWithRetry } from './api-core.js';
 import { CommandError } from '../../utils/command-errors.js';
+import { cliDebug, isCliVerboseMode } from '../../utils/logger.js';
 
 type RequestWithRetry = <T>(
     endpoint: string,
@@ -34,6 +35,54 @@ interface CliReviewJobStatusResponse {
 const POLL_MIN_DELAY_MS = 1_000;
 const POLL_MAX_DELAY_MS = 5_000;
 const POLL_MAX_WAIT_MS = 30 * 60 * 1000;
+// Status can stay PENDING for minutes. A line on every 5s poll is noise;
+// a line only on transition is silence. Heartbeat between those.
+const POLL_PROGRESS_HEARTBEAT_MS = 15_000;
+
+type ReviewJobPhase =
+    'queued' | 'executing' | 'waiting' | 'completed' | 'failed';
+
+function reviewJobPhase(job: {
+    status: CliReviewJobStatusResponse['status'];
+    startedAt?: string;
+}): ReviewJobPhase {
+    switch (job.status) {
+        case 'PENDING':
+            return job.startedAt ? 'executing' : 'queued';
+        case 'PROCESSING':
+            return 'executing';
+        case 'WAITING_FOR_EVENT':
+            return 'waiting';
+        case 'COMPLETED':
+            return 'completed';
+        case 'FAILED':
+            return 'failed';
+        default: {
+            const unexpected: never = job.status;
+            return unexpected;
+        }
+    }
+}
+
+function formatReviewElapsed(ms: number): string {
+    const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    return minutes === 0 ? `${seconds}s` : `${minutes}m ${seconds}s`;
+}
+
+function logReviewPollProgress(
+    job: CliReviewJobStatusResponse,
+    elapsedMs: number,
+): void {
+    if (!isCliVerboseMode()) {
+        return;
+    }
+    // Status and elapsed only. The job payload can carry the diff.
+    cliDebug(
+        `[verbose] CLI review ${reviewJobPhase(job)} (${job.status}), elapsed ${formatReviewElapsed(elapsedMs)}`,
+    );
+}
 
 // Match the API contract exactly. The DTO caps the raw diff by character
 // count (@MaxLength(20000000) — apps/api/src/dtos/cli-review.dto.ts) and the
@@ -132,6 +181,8 @@ export class RealReviewApi implements IReviewApi {
         const startedAt = Date.now();
         let delayMs = POLL_MIN_DELAY_MS;
         let lastStatus: string | undefined;
+        let lastPhase: ReviewJobPhase | undefined;
+        let lastProgressElapsedMs = Number.NEGATIVE_INFINITY;
 
         while (Date.now() - startedAt < POLL_MAX_WAIT_MS) {
             await new Promise((resolve) => setTimeout(resolve, delayMs));
@@ -146,6 +197,17 @@ export class RealReviewApi implements IReviewApi {
             if (statusResponse.status !== lastStatus) {
                 lastStatus = statusResponse.status;
                 onProgress?.(statusResponse.status);
+            }
+
+            const elapsedMs = Date.now() - startedAt;
+            const phase = reviewJobPhase(statusResponse);
+            if (
+                phase !== lastPhase ||
+                elapsedMs - lastProgressElapsedMs >= POLL_PROGRESS_HEARTBEAT_MS
+            ) {
+                lastPhase = phase;
+                lastProgressElapsedMs = elapsedMs;
+                logReviewPollProgress(statusResponse, elapsedMs);
             }
 
             if (statusResponse.status === 'COMPLETED') {
