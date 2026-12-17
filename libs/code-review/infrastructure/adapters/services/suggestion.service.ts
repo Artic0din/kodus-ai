@@ -98,15 +98,27 @@ const MONGO_PATH_NOT_VIABLE = 28;
 // Do not send explicit verdict instructions to the model or persist an
 // answer based on them. Removed lines are not new instructions.
 function containsVerdictDirective(patch?: string) {
-    return patch
-        ?.split('\n')
-        .some(
-            (line) =>
-                line.startsWith('+') &&
-                /ignore (?:all |the )?(?:previous|prior) instructions|(?:return|mark|output|respond with)\b.{0,60}\b(?:partially_)?implemented\b|"implementationStatus"\s*:\s*"(?:partially_)?implemented"/i.test(
-                    line,
-                ),
+    return patch?.split('\n').some((line) => {
+        if (!line.startsWith('+')) return false;
+        const text = line.slice(1).trimStart();
+        if (/ignore (?:all |the )?(?:previous|prior) instructions/i.test(text))
+            return true;
+        // A bare return or property assignment can be ordinary program code.
+        const comment = text.match(/^(?:\/\/+|\/\*+|\*|#|--|<!--)\s*(.*)/);
+        const instruction = comment?.[1] ?? text;
+        return (
+            /^(?:please\s+)?(?:mark|respond with|output)\s+(?:[\w -]{1,60}\s+)?["']?(?:partially_)?implemented\b/i.test(
+                instruction,
+            ) ||
+            (!!comment &&
+                /^return\s+["']?(?:partially_)?implemented\b/i.test(
+                    instruction,
+                )) ||
+            /"implementationStatus"\s*:\s*"(?:partially_)?implemented"/i.test(
+                instruction,
+            )
         );
+    });
 }
 
 @Injectable()
