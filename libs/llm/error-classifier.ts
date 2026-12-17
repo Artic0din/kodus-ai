@@ -438,7 +438,7 @@ function matchByHttpStatus(
             ? LlmErrorCategory.QUOTA_EXCEEDED
             : LlmErrorCategory.RATE_LIMIT;
     }
-    if (status === 404) {
+    if (status === 404 || status === 410) {
         // Vertex returns 404 when the project isn't entitled to a publisher
         // model ("...was not found or your project does not have access to
         // it"). That's an enablement problem (Model Garden), not a bad model
@@ -446,11 +446,8 @@ function matchByHttpStatus(
         if (looksLikeModelAccessDenied(lowerMessage)) {
             return LlmErrorCategory.MODEL_ACCESS_DENIED;
         }
-        // Most other provider 404s on the inference endpoint are model-not-found.
-        return LlmErrorCategory.MODEL_NOT_FOUND;
-    }
-    if (status === 410) {
-        // 410 Gone on an inference endpoint means a deprecated or retired model.
+        // Most other provider 404/410s on the inference endpoint are missing
+        // or retired/deprecated models.
         return LlmErrorCategory.MODEL_NOT_FOUND;
     }
     // 499 is the gateway status for a request its upstream dropped (nginx,
@@ -1005,8 +1002,10 @@ function matchByMessage(
         // An OpenAI-compatible gateway that does not serve this model over the
         // chat-completions protocol it was called with.
         lower.includes('does not support this protocol') ||
-        /\bdeprecated model\b/.test(lower) ||
-        /(?:^|[.!?:]\s+|["'(,])(?:the\s+|this\s+)?model\s+(?:[`'"a-z0-9._:/-]+\s+)?(?:has been|is)\s+deprecated\b/.test(
+        /\bdeprecated model\b(?!\s+(?:parameter|param|field|option|argument|arg|setting|property|flag)\b)/.test(
+            lower,
+        ) ||
+        /(?:^|[.!?:]\s+|["'(,])(?:the\s+|this\s+)?model\s+(?:(?:[`'"]?[a-z0-9._:/-]*[0-9._:/-][a-z0-9._:/-]*[`'"]?|[`'"][a-z0-9._:/-]+[`'"])\s+)?(?:has been|is|was)\s+(?:deprecated|no longer supported)\b/.test(
             lower,
         )
     ) {

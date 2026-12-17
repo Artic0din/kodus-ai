@@ -2113,9 +2113,21 @@ describe('deprecated / retired models (HTTP 410 and deprecation prose)', () => {
         );
     });
 
+    it('maps HTTP 410 with access-denied prose to MODEL_ACCESS_DENIED', () => {
+        const err = errorWithStatus(
+            'Your project does not have access to this model.',
+            410,
+        );
+        expect(classifyLLMError(err).category).toBe(
+            LlmErrorCategory.MODEL_ACCESS_DENIED,
+        );
+    });
+
     it.each([
         'Model muse-ember-1.1-free has been deprecated. Use muse-ember-1.1 instead.',
         'The model `gpt-4-0314` has been deprecated',
+        'Model gpt-4-0314 was deprecated',
+        'Model gpt-4-0314 is no longer supported',
         'model_deprecated',
         'deprecated model: claude-2.1',
     ])(
@@ -2130,14 +2142,18 @@ describe('deprecated / retired models (HTTP 410 and deprecation prose)', () => {
         },
     );
 
-    it('keeps a 400 about a deprecated parameter on REQUEST_REJECTED', () => {
-        const err = errorWithStatus(
-            "Parameter 'functions' for this model is deprecated. Use 'tools' instead.",
-            400,
-        );
-        expect(classifyLLMError(err).category).toBe(
-            LlmErrorCategory.REQUEST_REJECTED,
-        );
-        expect(shouldFailoverToNextModel(err)).toBe(false);
-    });
+    it.each([
+        "Parameter 'functions' for this model is deprecated. Use 'tools' instead.",
+        'Error: the model parameter is deprecated. Use tools instead.',
+        'Invalid request: deprecated model parameter supplied.',
+    ])(
+        'keeps a 400 about a deprecated parameter on REQUEST_REJECTED: %s',
+        (msg) => {
+            const err = errorWithStatus(msg, 400);
+            expect(classifyLLMError(err).category).toBe(
+                LlmErrorCategory.REQUEST_REJECTED,
+            );
+            expect(shouldFailoverToNextModel(err)).toBe(false);
+        },
+    );
 });
