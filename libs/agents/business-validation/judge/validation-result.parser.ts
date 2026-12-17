@@ -86,15 +86,44 @@ function buildParserFallbackResult(): ValidationResult {
     };
 }
 
+/**
+ * True when `value` is the processing-error explanation itself, not ordinary
+ * prose that happens to mention those words.
+ */
 function isProcessingErrorText(value: string): boolean {
-    const normalized = value.toLowerCase();
+    const plain = normalizeProcessingProse(value);
+    if (!plain) {
+        return false;
+    }
+
+    const known = [
+        VALIDATION_PROCESSING_ERROR.message,
+        VALIDATION_PROCESSING_ERROR_SUMMARY,
+        PARSER_FALLBACK_MISSING_INFO,
+    ].map(normalizeProcessingProse);
+
+    if (known.includes(plain)) {
+        return true;
+    }
+
+    const shortEnough =
+        plain.length <= Math.max(...known.map((item) => item.length)) + 24;
+
     return (
-        normalized.includes('error processing validation') ||
-        normalized.includes(
-            'error occurred while processing the system response',
-        ) ||
-        normalized.includes('error parsing validation result')
+        shortEnough &&
+        ((plain.startsWith('error processing validation') &&
+            plain.endsWith('please try again.')) ||
+            (plain.startsWith('error parsing validation result') &&
+                plain.endsWith('please try again.')))
     );
+}
+
+function normalizeProcessingProse(value: string): string {
+    return value
+        .toLowerCase()
+        .replace(/[*#_❌`]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
 }
 
 /** A `{` / `[` reply that did not parse is a broken payload, not a summary. */
@@ -220,25 +249,27 @@ function tryParseValidationObject(
     const requirements = parseRequirements(record.requirements);
     const outOfScope = parseOutOfScope(record.outOfScope);
     const scopeMismatch = record.scopeMismatch === true;
-    // The requirement list is the verdict; status and findings follow from it.
-    const derived =
-        requirements && record.needsMoreInfo !== true
-            ? deriveStatus({ requirements, outOfScope, scopeMismatch })
-            : undefined;
-    const status = derived?.status ?? parseValidationStatus(record.status);
-    const findings =
-        derived?.findings ?? parseValidationFindings(record.findings);
+    const declaredStatus = parseValidationStatus(record.status);
+    const declaredFindings = parseValidationFindings(record.findings);
 
+    // Empty arrays are truthy; treat them as "no verdict content". Do this
+    // before deriveStatus, which would call an empty list compliant.
     if (
-        !requirements &&
-        !status &&
-        !findings &&
+        !(requirements?.length || declaredStatus || declaredFindings?.length) &&
         (reason === 'parser_fallback' ||
             isProcessingErrorText(summary) ||
             isProcessingErrorText(missingInfo))
     ) {
         return buildParserFallbackResult();
     }
+
+    // The requirement list is the verdict; status and findings follow from it.
+    const derived =
+        requirements?.length && record.needsMoreInfo !== true
+            ? deriveStatus({ requirements, outOfScope, scopeMismatch })
+            : undefined;
+    const status = derived?.status ?? declaredStatus;
+    const findings = derived?.findings ?? declaredFindings;
 
     return {
         needsMoreInfo: record.needsMoreInfo === true,

@@ -787,6 +787,43 @@ describe('TriggerBusinessValidationUseCase (deterministic logic)', () => {
             });
         });
 
+        it('returns a processing error when another task was judged but one answer could not be used', async () => {
+            const result = await runCli(
+                metOutcome({
+                    notJudged: [{ task: { tracker: 'Linear', id: 'KOD-2' } }],
+                }),
+            );
+
+            expect(result.error).toEqual({
+                code: 'processing_error',
+                message: VALIDATION_PROCESSING_ERROR.message,
+            });
+            expect(result.verdict).toMatchObject({
+                status: 'incomplete',
+                passed: false,
+                notJudged: [{ tracker: 'Linear', id: 'KOD-2' }],
+            });
+        });
+
+        it('does not attach a processing error when the unchecked task only timed out', async () => {
+            const result = await runCli(
+                metOutcome({
+                    notJudged: [
+                        {
+                            task: { tracker: 'Linear', id: 'KOD-2' },
+                            timeout: { model: 'gpt-5.5', seconds: 300 },
+                        },
+                    ],
+                }),
+            );
+
+            expect(result.error).toBeUndefined();
+            expect(result.verdict).toMatchObject({
+                status: 'incomplete',
+                passed: false,
+            });
+        });
+
         it('does not attach a processing error to a compliant verdict', async () => {
             const result = await runCli(metOutcome({}));
 

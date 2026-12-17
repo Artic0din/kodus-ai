@@ -101,4 +101,27 @@ describe('parseBusinessRulesValidationResult processing errors', () => {
         );
         expect(result.reason).toBeUndefined();
     });
+
+    it('keeps a longer answer that only mentions the processing-error phrase', () => {
+        const prose =
+            'Defaults to comfortable is missing. Note: do not show "Error processing validation" to users.';
+        const result = parseBusinessRulesValidationResult(prose);
+
+        expect(result.processingError).toBeUndefined();
+        expect(result.summary).toBe(prose);
+        expect(result.reason).toBeUndefined();
+    });
+
+    it('marks processing-error prose with empty requirements as a failure', () => {
+        const result = parseBusinessRulesValidationResult({
+            needsMoreInfo: false,
+            summary: VALIDATION_PROCESSING_ERROR_SUMMARY,
+            requirements: [],
+            findings: [],
+        });
+
+        expect(result.reason).toBe('parser_fallback');
+        expect(result.processingError?.code).toBe('processing_error');
+        expect(result.status).toBeUndefined();
+    });
 });

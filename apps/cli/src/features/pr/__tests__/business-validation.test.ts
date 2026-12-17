@@ -338,6 +338,22 @@ const processingResponse = {
     },
 };
 
+/** Only the structured API field; no judge_failed reason and no error prose. */
+const structuredOnlyProcessingResponse = {
+    ...response,
+    result: 'AB#8 · Compact density toggle\n  MET            AC #2 Defaults to comfortable\n\nstatus: incomplete (--format json for the full verdict)',
+    verdict: {
+        status: 'incomplete' as const,
+        passed: false,
+        tasks: [],
+        notJudged: [{ tracker: 'Linear', id: 'KOD-2' }],
+    },
+    error: {
+        code: 'processing_error' as const,
+        message: BUSINESS_VALIDATION_PROCESSING_ERROR_MESSAGE,
+    },
+};
+
 const malformedProcessingResponse = {
     ...response,
     result: PROCESSING_ERROR_TEXT,
@@ -411,6 +427,7 @@ describe('business validation outcomes', () => {
     describe('processing errors', () => {
         it.each([
             ['structured error', processingResponse],
+            ['structured error alone', structuredOnlyProcessingResponse],
             ['malformed result text', malformedProcessingResponse],
         ])(
             'fails a %s in human mode without saying the check completed',
@@ -454,6 +471,31 @@ describe('business validation outcomes', () => {
                 },
             });
         });
+
+        it.each([
+            ['--format json', ['--format', 'json']],
+            ['--agent', ['--agent']],
+        ])(
+            'fails from error.code alone in %s, without judge_failed or error prose',
+            async (_label, args) => {
+                vi.mocked(
+                    reviewService.triggerBusinessValidation,
+                ).mockResolvedValue(structuredOnlyProcessingResponse as never);
+
+                const { stdout, exit } = await capture(args);
+
+                expect(exit?.exitCode).toBe(1);
+                expect(JSON.parse(stdout)).toMatchObject({
+                    ok: false,
+                    error: {
+                        code: 'VALIDATION_PROCESSING_FAILED',
+                        message: BUSINESS_VALIDATION_PROCESSING_ERROR_MESSAGE,
+                        details: { code: 'processing_error' },
+                    },
+                });
+                expect(JSON.parse(stdout).error.details.reason).toBeUndefined();
+            },
+        );
 
         it('returns an error envelope for malformed text in json and agent mode', async () => {
             for (const args of [['--format', 'json'], ['--agent']]) {
@@ -568,5 +610,22 @@ describe('business validation outcomes', () => {
 
         expect(exit).toBeUndefined();
         expect(JSON.parse(stdout)).toMatchObject({ status: 'issues_found' });
+    });
+
+    it('does not fail a text-only result that only mentions the processing-error phrase', async () => {
+        vi.mocked(reviewService.triggerBusinessValidation).mockResolvedValue({
+            ...response,
+            result: `MISSING a requirement. Note: do not show "${BUSINESS_VALIDATION_PROCESSING_ERROR_MESSAGE}" to users.`,
+            verdict: undefined,
+            error: undefined,
+        } as never);
+
+        const { exit, stdout } = await capture(['--format', 'json']);
+
+        expect(exit).toBeUndefined();
+        expect(JSON.parse(stdout)).toMatchObject({
+            task: 'AB#8',
+            result: expect.stringContaining('MISSING a requirement'),
+        });
     });
 });

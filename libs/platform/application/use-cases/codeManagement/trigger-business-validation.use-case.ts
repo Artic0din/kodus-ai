@@ -1019,6 +1019,19 @@ function processingErrorFor(
             message: VALIDATION_PROCESSING_ERROR.message,
         };
     }
+
+    // A task whose answer could not be used (no timeout) is a processing
+    // failure even when another task was judged or too thin (#2747 path).
+    const unusable =
+        (outcome.kind === 'validated' || outcome.kind === 'task_too_thin') &&
+        (outcome.notJudged ?? []).some((item) => !item.timeout);
+    if (unusable) {
+        return {
+            code: VALIDATION_PROCESSING_ERROR.code,
+            message: VALIDATION_PROCESSING_ERROR.message,
+        };
+    }
+
     return undefined;
 }
 

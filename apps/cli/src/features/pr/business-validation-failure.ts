@@ -2,13 +2,14 @@ import type { BusinessValidationResponse } from '../../types/review.js';
 
 /**
  * Plain form of the processing-error copy. Servers that only return the
- * markdown explanation still match {@link PROCESSING_ERROR_TEXT}.
+ * markdown explanation still match when that text is the whole result.
  */
 export const BUSINESS_VALIDATION_PROCESSING_ERROR_MESSAGE =
     'An error occurred while processing the system response. Please try again.';
 
-const PROCESSING_ERROR_TEXT =
-    /error processing validation|error occurred while processing the system response|error parsing validation result/i;
+const PROCESSING_ERROR_SUMMARY = `❌ **Error processing validation**\n\n${BUSINESS_VALIDATION_PROCESSING_ERROR_MESSAGE}`;
+const PARSER_FALLBACK_MISSING_INFO =
+    'Error parsing validation result. Please try again.';
 
 /**
  * Statuses that mean the check finished (passed, failed the task, or stopped
@@ -25,6 +26,46 @@ function isFinishedVerdict(status: string | undefined): boolean {
     );
 }
 
+function normalizeProcessingProse(value: string): string {
+    return value
+        .toLowerCase()
+        .replace(/[*#_❌`]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+/**
+ * True when `value` is the processing-error explanation itself, not ordinary
+ * result text that happens to mention those words.
+ */
+function isProcessingErrorText(value: string): boolean {
+    const plain = normalizeProcessingProse(value);
+    if (!plain) {
+        return false;
+    }
+
+    const known = [
+        BUSINESS_VALIDATION_PROCESSING_ERROR_MESSAGE,
+        PROCESSING_ERROR_SUMMARY,
+        PARSER_FALLBACK_MISSING_INFO,
+    ].map(normalizeProcessingProse);
+
+    if (known.includes(plain)) {
+        return true;
+    }
+
+    const shortEnough =
+        plain.length <= Math.max(...known.map((item) => item.length)) + 24;
+
+    return (
+        shortEnough &&
+        ((plain.startsWith('error processing validation') &&
+            plain.endsWith('please try again.')) ||
+            (plain.startsWith('error parsing validation result') &&
+                plain.endsWith('please try again.')))
+    );
+}
+
 export function businessValidationProcessingFailure(
     response: BusinessValidationResponse,
 ): { message: string; details: Record<string, unknown> } | undefined {
@@ -32,8 +73,10 @@ export function businessValidationProcessingFailure(
     const status = response.verdict?.status;
     const structured = response.error?.code === 'processing_error';
     const judgeFailed = reason === 'judge_failed';
-    const text = `${response.result ?? ''}\n${response.verdict?.message ?? ''}`;
-    const textMatch = PROCESSING_ERROR_TEXT.test(text);
+    const resultText = response.result ?? '';
+    const messageText = response.verdict?.message ?? '';
+    const textMatch =
+        isProcessingErrorText(resultText) || isProcessingErrorText(messageText);
 
     if (!structured && !judgeFailed && !textMatch) {
         return undefined;
