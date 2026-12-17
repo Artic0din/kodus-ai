@@ -805,6 +805,24 @@ describe('TriggerBusinessValidationUseCase (deterministic logic)', () => {
             });
         });
 
+        it('returns a processing error when a too-thin outcome has an unusable task', async () => {
+            const result = await runCli({
+                kind: 'task_too_thin',
+                tasks: [{ tracker: 'Linear', id: 'KOD-1' }],
+                message: 'too thin',
+                notJudged: [{ task: { tracker: 'Linear', id: 'KOD-2' } }],
+            });
+
+            expect(result.error).toEqual({
+                code: 'processing_error',
+                message: VALIDATION_PROCESSING_ERROR.message,
+            });
+            expect(result.verdict).toMatchObject({
+                status: 'task_too_thin',
+                passed: false,
+            });
+        });
+
         it('does not attach a processing error when the unchecked task only timed out', async () => {
             const result = await runCli(
                 metOutcome({

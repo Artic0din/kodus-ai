@@ -124,4 +124,16 @@ describe('parseBusinessRulesValidationResult processing errors', () => {
         expect(result.processingError?.code).toBe('processing_error');
         expect(result.status).toBeUndefined();
     });
+
+    it('marks variant processing-error prose as a failure', () => {
+        for (const prose of [
+            'Error processing validation: timeout. Please try again.',
+            'Error parsing validation result: timeout. Please try again.',
+        ]) {
+            const result = parseBusinessRulesValidationResult(prose);
+
+            expect(result.reason).toBe('parser_fallback');
+            expect(result.processingError?.code).toBe('processing_error');
+        }
+    });
 });
