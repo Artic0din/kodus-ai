@@ -129,6 +129,103 @@ const decodeExecutionCursor = (raw?: string): ExecutionCursor | undefined => {
  */
 const MAX_BATCHES_PER_REQUEST = 10;
 
+type RepositoryLookup = {
+    raw: string;
+    /** Lowercased trim of the input (no URL rewrite). */
+    normalized: string;
+    /** host-stripped path used for URL compares, e.g. github.com/acme/api. */
+    remotePath: string;
+    /** owner/repo when the input carried an owner (or a URL). */
+    ownerRepo?: string;
+    /** Last path segment — the immutable-ish repo name on GitHub renames. */
+    repoName: string;
+};
+
+/** Strip protocol / auth / .git so HTTPS and SSH remotes compare equal. */
+const normalizeGitRemotePath = (value: string): string =>
+    value
+        .trim()
+        .toLowerCase()
+        .replace(/^(?:https?:\/\/|git@|ssh:\/\/)/, '')
+        .replace(/:(?!\/)/, '/')
+        .replace(/\.git$/, '')
+        .replace(/\/+$/, '');
+
+const parseRepositoryLookup = (rawInput: string): RepositoryLookup => {
+    const raw = rawInput.trim().replace(/^\/+|\/+$/g, '');
+    const normalized = raw.toLowerCase().replace(/\.git$/, '');
+    const remotePath = normalizeGitRemotePath(raw);
+    const parts = remotePath.split('/').filter(Boolean);
+
+    let ownerRepo: string | undefined;
+    let repoName = normalized;
+
+    if (parts.length >= 2) {
+        const hostLike = parts[0].includes('.');
+        if (hostLike && parts.length >= 3) {
+            ownerRepo = `${parts[1]}/${parts[parts.length - 1]}`;
+            repoName = parts[parts.length - 1];
+        } else if (!hostLike) {
+            ownerRepo = `${parts[0]}/${parts[parts.length - 1]}`;
+            repoName = parts[parts.length - 1];
+        } else {
+            repoName = parts[parts.length - 1];
+        }
+    } else if (parts.length === 1) {
+        repoName = parts[0];
+    }
+
+    return { raw, normalized, remotePath, ownerRepo, repoName };
+};
+
+const isQualifiedRepositoryLookup = (value: string): boolean => {
+    const lookup = parseRepositoryLookup(value);
+    return Boolean(lookup.ownerRepo) || lookup.remotePath.includes('/');
+};
+
+const repositoryMatchesLookup = (
+    repo: Repositories,
+    lookup: RepositoryLookup,
+): boolean => {
+    if (String(repo.id) === lookup.raw) {
+        return true;
+    }
+
+    const candidates = [
+        repo.name,
+        (repo as { fullName?: string }).fullName,
+        repo.full_name,
+        repo.organizationName
+            ? `${repo.organizationName}/${repo.name}`
+            : undefined,
+    ].filter(Boolean) as string[];
+
+    if (
+        candidates.some((candidate) => {
+            const lower = candidate.toLowerCase();
+            return (
+                lower === lookup.normalized ||
+                (lookup.ownerRepo !== undefined && lower === lookup.ownerRepo)
+            );
+        })
+    ) {
+        return true;
+    }
+
+    if (!repo.http_url) {
+        return false;
+    }
+
+    const urlPath = normalizeGitRemotePath(repo.http_url);
+    if (urlPath === lookup.remotePath || urlPath === lookup.normalized) {
+        return true;
+    }
+    if (lookup.ownerRepo && urlPath.endsWith(`/${lookup.ownerRepo}`)) {
+        return true;
+    }
+    return false;
+};
+
 @Injectable()
 export class GetEnrichedPullRequestsUseCase implements IUseCase {
     private readonly logger = createLogger(GetEnrichedPullRequestsUseCase.name);
@@ -1091,6 +1188,10 @@ export class GetEnrichedPullRequestsUseCase implements IUseCase {
             if (resolvedRepositoryIds?.length) {
                 requestedRepositoryIds = resolvedRepositoryIds;
                 repositoryNameFilter = undefined;
+            } else if (isQualifiedRepositoryLookup(repositoryName)) {
+                // owner/repo and URLs never equal dataExecution.repository.name
+                // (short name only). A miss must be empty, not a no-op filter.
+                return null;
             }
         }
 
@@ -1252,34 +1353,34 @@ export class GetEnrichedPullRequestsUseCase implements IUseCase {
         }
 
         const rawName = repositoryName.trim();
-        const normalizedName = rawName.toLowerCase();
+        const lookup = parseRepositoryLookup(rawName);
 
-        const matchedRepositoryIds = repositories
-            .filter((repo) => {
-                if (String(repo.id) === rawName) {
-                    return true;
-                }
+        const exactMatches = repositories.filter((repo) =>
+            repositoryMatchesLookup(repo, lookup),
+        );
 
-                const candidates = [
-                    repo.name,
-                    (repo as { fullName?: string }).fullName,
-                    (repo as { full_name?: string }).full_name,
-                    repo.organizationName
-                        ? `${repo.organizationName}/${repo.name}`
-                        : undefined,
-                ].filter(Boolean) as string[];
-
-                return candidates.some(
-                    (candidate) => candidate.toLowerCase() === normalizedName,
-                );
-            })
-            .map((repo) => String(repo.id));
-
-        if (matchedRepositoryIds.length === 0) {
-            return undefined;
+        if (exactMatches.length > 0) {
+            return Array.from(
+                new Set(exactMatches.map((repo) => String(repo.id))),
+            );
         }
 
-        return Array.from(new Set(matchedRepositoryIds));
+        // Renamed GitHub owner: origin is new-owner/repo, config still has the
+        // old owner on full_name / organizationName. Repo id and short name
+        // stay stable — match the short name when the lookup carried an owner.
+        if (lookup.ownerRepo) {
+            const byShortName = repositories.filter(
+                (repo) =>
+                    repo.name?.toLowerCase() === lookup.repoName.toLowerCase(),
+            );
+            if (byShortName.length > 0) {
+                return Array.from(
+                    new Set(byShortName.map((repo) => String(repo.id))),
+                );
+            }
+        }
+
+        return undefined;
     }
 
     private extractEnrichedData(dataExecution: any) {
